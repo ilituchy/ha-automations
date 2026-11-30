@@ -28,7 +28,15 @@ from typing import Dict, Optional, Tuple
 
 log = logging.getLogger("studio.instagram")
 
-GRAPH = "https://graph.instagram.com/v23.0"
+IG_GRAPH = "https://graph.instagram.com/v23.0"
+FB_GRAPH = "https://graph.facebook.com/v23.0"
+
+
+def graph_for(tok: str) -> str:
+    """Instagram-Login tokens ("IG...") use graph.instagram.com. Tokens from
+    Facebook Login for Business, including the never-expiring system-user
+    tokens Meta now issues to new apps ("EAA..."), use graph.facebook.com."""
+    return IG_GRAPH if tok.startswith("IG") else FB_GRAPH
 
 
 class PostError(RuntimeError):
@@ -72,8 +80,8 @@ def token(data_dir: str, opts: Dict) -> str:
 
 def refresh(data_dir: str, opts: Dict) -> bool:
     tok = token(data_dir, opts)
-    if not tok:
-        return False
+    if not tok or not tok.startswith("IG"):
+        return False  # system-user tokens never expire; nothing to refresh
     j = _req("GET", "https://graph.instagram.com/refresh_access_token",
              {"grant_type": "ig_refresh_token", "access_token": tok})
     new = j.get("access_token")
@@ -123,17 +131,18 @@ def publish(data_dir: str, opts: Dict, pid: str, jpeg: bytes, caption: str) -> T
         raise PostError(why)
     uid = str(opts["instagram_user_id"]).strip()
     tok = token(data_dir, opts)
+    graph = graph_for(tok)
     image_url = host_image(opts["github_repo"].strip(), opts["github_token"].strip(), pid, jpeg)
     log.info("image hosted for %s; creating container", pid)
     # raw.githubusercontent.com can take a moment to serve a brand-new file.
     time.sleep(5)
-    c = _req("POST", "%s/%s/media" % (GRAPH, uid),
+    c = _req("POST", "%s/%s/media" % (graph, uid),
              {"image_url": image_url, "caption": caption, "access_token": tok})
     cid = c.get("id")
     if not cid:
         raise PostError("Instagram did not return a container id")
     for _ in range(30):
-        s = _req("GET", "%s/%s" % (GRAPH, cid), {"fields": "status_code,status", "access_token": tok})
+        s = _req("GET", "%s/%s" % (graph, cid), {"fields": "status_code,status", "access_token": tok})
         code = s.get("status_code")
         if code == "FINISHED":
             break
@@ -142,13 +151,13 @@ def publish(data_dir: str, opts: Dict, pid: str, jpeg: bytes, caption: str) -> T
         time.sleep(4)
     else:
         raise PostError("Instagram took too long to process the image")
-    m = _req("POST", "%s/%s/media_publish" % (GRAPH, uid), {"creation_id": cid, "access_token": tok})
+    m = _req("POST", "%s/%s/media_publish" % (graph, uid), {"creation_id": cid, "access_token": tok})
     mid = m.get("id")
     if not mid:
         raise PostError("Instagram did not return a media id")
     link = None
     try:
-        link = _req("GET", "%s/%s" % (GRAPH, mid), {"fields": "permalink", "access_token": tok}).get("permalink")
+        link = _req("GET", "%s/%s" % (graph, mid), {"fields": "permalink", "access_token": tok}).get("permalink")
     except PostError as e:
         log.warning("posted %s but could not read its permalink: %s", mid, e)
     log.info("published %s as %s", pid, mid)
