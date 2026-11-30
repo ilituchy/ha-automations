@@ -7,6 +7,14 @@ All notable changes to this app are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- A refused lineup write no longer leaves add/drop planning against the
+  roster from the top of the run. ESPN can move a player while rejecting a
+  packet, so a write that failed means the roster is *unknown*, not unchanged;
+  add/drop re-reads it, and declines the run's swaps if that read fails. On
+  2026-11-30 the old behaviour counted a man still on IR who had already been
+  ejected into an active slot, offered a pickup with nothing going out, and the
+  approval was refused by the preflight five hours later as "roster is full
+  (24/24 active spots) and no drop was paired with this add".
 
 - **A slot-limit rejection was retried from the roster as it was *before* the
   write, so the retry could address players where they no longer were.** A 409

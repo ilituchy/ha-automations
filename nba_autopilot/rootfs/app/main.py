@@ -518,6 +518,13 @@ class Autopilot:
             "while refusing the packet, and a retry planned from the "
             "pre-write snapshot addresses him where he no longer is"
         )
+        log.info(
+            "addrop: a refused lineup write now means the roster is unknown "
+            "rather than unchanged -- add/drop re-reads it from ESPN before "
+            "pricing anything, and declines the run's swaps outright if that "
+            "read fails, so an open roster spot ESPN has already filled can "
+            "no longer produce a pickup with nothing going out"
+        )
 
         for lg in self.leagues:
             try:
@@ -942,10 +949,15 @@ class Autopilot:
         """Price the pool and decide up to ``addrop_max_moves`` swaps. Reads only.
 
         ``lineup_written`` says whether ESPN took this run's lineup, and so
-        whether ``roster``'s slots are still true. It defaults to the common
-        case on purpose: a caller who forgets it gets the post-write roster,
-        which is right far more often than it is wrong, and wrong in the
-        direction of declining a legal add rather than offering an illegal one.
+        what may be believed about ``roster``'s slots. True means the plan's
+        target is on the roster, and it is applied here. False means nobody
+        knows -- ESPN can move a player while refusing a write -- so the
+        roster is re-read from ESPN, and add/drop is declined outright if that
+        read fails rather than falling back to a snapshot already known to be
+        suspect. It defaults to True on purpose: a caller who forgets it gets
+        the post-write roster, which is right far more often than it is wrong,
+        and wrong in the direction of declining a legal add rather than
+        offering an illegal one.
 
         Returns the swaps it settled on, the notes, and the ones it turned
         down with the reason each time. The third list is *returned* rather
@@ -1014,6 +1026,62 @@ class Autopilot:
         # gets the bug back. See ``_after_lineup``.
         if lineup_written:
             roster = _after_lineup(roster, plan)
+        else:
+            # A refused write does not mean the roster is untouched. ESPN can
+            # move a player *while* rejecting the packet -- an IR ejection,
+            # say, when a designation stops qualifying -- so a write that
+            # failed leaves us not knowing where anybody is. That is a worse
+            # position than knowing the plan went on, and also worse than
+            # knowing it did not: the one thing we may not do is carry on
+            # believing the snapshot we read before the attempt.
+            #
+            # 2026-11-30, Dynassty. The 09:00 lineup write was refused, and
+            # ESPN had already ejected Zach Edey from IR into UTIL while
+            # refusing it. Add/drop then planned against the roster read at
+            # the top of the run, where he was still on IR, counted 23 of 24
+            # active spots, and offered a free pickup with nothing going out
+            # -- which an open spot does permit. Five hours and forty-nine
+            # minutes later the approval tap reached
+            # ``_preflight_add_drop``, which read ESPN's own count of 24 of
+            # 24 and refused the add. The pickup was lost for the day, and
+            # add/drop is planned once a day.
+            #
+            # The sibling defect, in the lineup retry one layer down, is in
+            # ``espn/write.py``. Same cause, same date, same lesson.
+            try:
+                fresh = lg.read.roster(
+                    scoring_period=settings.current_scoring_period)
+            except Exception as exc:  # noqa: BLE001 - see "every read" above
+                log.warning(
+                    "could not re-read the roster after the refused lineup "
+                    "write: %s", exc)
+                fresh = None
+            # An empty roster is a bad read, never a real team. Treated as a
+            # failure rather than as a roster with every spot free, which is
+            # the reading that would offer the whole pool a seat.
+            if not fresh:
+                notes.append(
+                    "add/drop not considered: ESPN refused this run's lineup "
+                    "write and the roster could not be re-read afterwards, so "
+                    "how many active spots are in use is unknown -- and a "
+                    "pickup offered into a spot that may not be there is one "
+                    "the approval cannot act on"
+                )
+                return [], notes, []
+            # Declining above rather than falling back to the snapshot: the
+            # snapshot is what caused the incident, and both conditions needed
+            # to get here -- a refused write *and* an unreadable roster -- mean
+            # ESPN is not answering for this team. A day without a pickup is a
+            # cost. An irreversible drop priced off a roster nobody can read is
+            # not a cost that can be given back.
+            roster = list(fresh)
+            log.info(
+                "lineup write was refused, so add/drop is planned against a "
+                "fresh roster read rather than the one from the top of the "
+                "run: %d active spot(s) of %d in use",
+                ids.active_roster_use(e.current_slot for e in roster),
+                ids.active_roster_cap(settings.lineup_slot_counts),
+            )
 
         # -- the healthy man on IR ----------------------------------------
         #

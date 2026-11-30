@@ -841,6 +841,47 @@ IR without the app asking, so an `IR ->` move in a plan is a statement about
 where he was at read time and not a promise about where ESPN will have him a
 second later.
 
+#### The same refusal reaches add/drop, which runs second
+
+Fixing the retry was not the whole of it. A run writes the lineup first and
+considers add/drop afterwards, and the add/drop layer is handed the roster
+read at the top of the run plus a flag saying whether the write landed. When
+it did, the plan's target is projected onto that snapshot -- `_after_lineup`,
+and the reason for it is a 2026-10-28 incident in this same file. When it did
+not, the old code left the snapshot alone, on the reasoning that a write which
+failed changed nothing.
+
+That reasoning is what this whole section disproves. On 2026-11-30 the
+Dynassty write was refused *and* Edey was ejected from IR in the course of
+refusing it. Add/drop then counted 23 of 24 active spots -- he was still on IR
+in the snapshot -- and an open active spot is the one condition under which the
+app offers a pickup with **nothing going out**: an open seat costs nothing, so
+it beats every real drop. The card went out as "add Cam Whitmore, nobody out".
+
+Five hours and forty-nine minutes later the approval tap reached
+`_preflight_add_drop`, which reads the roster fresh, counted ESPN's own 24 of
+24, and refused:
+
+    PreflightError: roster is full (24/24 active spots) and no drop was
+    paired with this add
+
+The preflight was right, and it is the only thing that stopped an illegal
+write. But the pickup was lost, and add/drop is planned once a day, at 09:00 --
+so a stale premise cost the whole day.
+
+So: **a refused lineup write means the roster is unknown, not unchanged.**
+Add/drop now re-reads it from ESPN before pricing anything, and if that read
+fails too it declines the run's swaps outright and says so in the notes. Both
+conditions together -- a refused write and an unreadable roster -- describe a
+team ESPN is not answering for, and the asymmetry decides it: a day without a
+pickup is a cost, and an irreversible drop priced off a roster nobody can read
+is not a cost that can be given back.
+
+A general form worth stating, because it has now been learned three times in
+three places: **an unpaired add is legal only while the spot it goes into stays
+open, and that premise has to be re-checked wherever it is relied on** -- at
+the proposal, in the retry, and at the tap.
+
 ### A 200 from ESPN does not mean the lineup changed
 
 This was the cause of the `Too many players in the SG slot (maximum 1)`

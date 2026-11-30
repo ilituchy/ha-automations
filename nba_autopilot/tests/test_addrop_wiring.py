@@ -644,12 +644,16 @@ class TestTheRosterAddDropSeesIsThePostWriteOne(unittest.TestCase):
 
     def test_the_unpaired_add_is_offered_before_the_activation_and_not_after(self):
         """The whole bug, at the layer that decides it."""
-        h = _Harness(read=_Read(pool=[player(90, name="Better", slot=BENCH)]))
+        h = _Harness(read=_Read(pool=[player(90, name="Better", slot=BENCH)],
+                                fresh_roster=self.roster()))
         h.roster = self.roster()
         h.projections = {1: projection(1, 60.0), 2: projection(2, 5.0),
                          3: projection(3, 30.0)}
         h.values = dict(h.projections and {1: 60.0, 2: 5.0, 3: 30.0})
-        # The write failed, so he really is still on IR and the spot is open.
+        # The write failed and ESPN still says he is on IR, so the spot really
+        # is open. ``fresh_roster`` above is what ESPN says, which is the only
+        # thing a refused write lets us go on -- see the 2026-11-30 note in
+        # ``_consider_addrops``.
         stale, _ = h.consider(target={1: START, 2: BENCH, 3: START},
                               lineup_written=False)
         self.assertIsNotNone(stale)
@@ -661,6 +665,76 @@ class TestTheRosterAddDropSeesIsThePostWriteOne(unittest.TestCase):
             self.assertIsNotNone(
                 fresh.drop,
                 "the spot is taken, so any add has to pair with a drop")
+
+    def test_a_refused_write_does_not_mean_the_roster_is_untouched(self):
+        """2026-11-30, Dynassty.
+
+        ESPN refused the lineup packet and ejected a man from IR into an
+        active slot while refusing it. The run's own snapshot still had him on
+        IR and one spot open, and add/drop offered a pickup with nothing going
+        out; the approval was refused five hours later by ESPN's own count.
+        What ESPN says now is the only thing a refused write leaves to go on.
+        """
+        ejected = [player(1), player(2, name="Weak"),
+                   player(3, name="Hurt", slot=BENCH)]
+        h = _Harness(read=_Read(pool=[player(90, name="Better", slot=BENCH)],
+                                fresh_roster=ejected))
+        h.roster = self.roster()          # what the run read at 09:00
+        h.projections = {1: projection(1, 60.0), 2: projection(2, 5.0),
+                         3: projection(3, 30.0)}
+        h.values = {1: 60.0, 2: 5.0, 3: 30.0}
+        decision, _ = h.consider(target={1: START, 2: BENCH, 3: START},
+                                 lineup_written=False)
+        self.assertIn("roster", h.lg.read.asked,
+                      "a refused write has to be followed by a fresh read")
+        if decision is not None and decision.add is not None:
+            self.assertIsNotNone(
+                decision.drop,
+                "every active spot is taken, so an add that goes out to "
+                "approval unpaired is one ESPN will refuse")
+
+    def test_an_unreadable_roster_after_a_refused_write_offers_nothing(self):
+        """Both halves broken is a team ESPN is not answering for.
+
+        A day without a pickup is a cost. An irreversible drop priced off a
+        roster nobody can read is not one that can be given back.
+        """
+        h = _Harness(read=_Read(pool=[player(90, name="Better", slot=BENCH)],
+                                fresh_roster=self.roster(), fail=("roster",)))
+        h.roster = self.roster()
+        h.projections = {1: projection(1, 60.0), 2: projection(2, 5.0),
+                         3: projection(3, 30.0)}
+        h.values = {1: 60.0, 2: 5.0, 3: 30.0}
+        decisions, notes = h.consider_all(
+            target={1: START, 2: BENCH, 3: START}, lineup_written=False)
+        self.assertEqual([], decisions)
+        self.assertTrue(
+            any("could not be re-read" in n for n in notes),
+            "the run has to say why it considered nothing: %s" % notes)
+
+    def test_an_empty_read_is_a_bad_read_not_an_empty_roster(self):
+        """Otherwise every spot looks free and the whole pool looks seatable."""
+        h = _Harness(read=_Read(pool=[player(90, name="Better", slot=BENCH)],
+                                fresh_roster=[]))
+        h.roster = self.roster()
+        h.projections = {1: projection(1, 60.0), 2: projection(2, 5.0),
+                         3: projection(3, 30.0)}
+        h.values = {1: 60.0, 2: 5.0, 3: 30.0}
+        decisions, notes = h.consider_all(
+            target={1: START, 2: BENCH, 3: START}, lineup_written=False)
+        self.assertEqual([], decisions)
+        self.assertTrue(any("could not be re-read" in n for n in notes), notes)
+
+    def test_a_written_lineup_costs_no_extra_read(self):
+        """The common path is unchanged: the plan's target is enough."""
+        h = _Harness(read=_Read(pool=[player(90, name="Better", slot=BENCH)],
+                                fresh_roster=self.roster()))
+        h.roster = self.roster()
+        h.projections = {1: projection(1, 60.0), 2: projection(2, 5.0),
+                         3: projection(3, 30.0)}
+        h.values = {1: 60.0, 2: 5.0, 3: 30.0}
+        h.consider(target={1: START, 2: BENCH, 3: START})
+        self.assertNotIn("roster", h.lg.read.asked)
 
     def test_the_correction_is_on_by_default_so_it_cannot_be_forgotten(self):
         """A caller who omits the flag must not get the 2026-10-28 behaviour
