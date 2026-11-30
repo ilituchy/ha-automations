@@ -1830,3 +1830,122 @@ class TestSilentlyRefusedItems(unittest.TestCase):
         # And it really is empty -- the alarm is not crying wolf.
         occupied = {p.current_slot for p in world.entries()}
         self.assertNotIn(SG, occupied)
+
+
+class _EjectingClient(_CapturingClient):
+    """ESPN rejects a packet *and* fixes the roster on its way to rejecting it.
+
+    Models 2026-11-30 in Dynassty. Zach Edey was parked on IR with his
+    designation improved to DAY_TO_DAY, which no longer qualifies him for it.
+    The lineup packet touched the roster, ESPN ejected him from IR into the
+    first open seat -- UTIL -- and *then* rejected the whole transaction with
+    ``Too many players in the UTIL slot``, because the seat it had just taken
+    was the one the packet had freed for somebody else.
+
+    The 409 is therefore not evidence that nothing happened. That is the whole
+    point of the fixture: a fake that refuses without mutating cannot
+    distinguish a retry planned from a fresh read from one planned from the
+    pre-write snapshot, and it was that gap the bug lived in.
+    """
+
+    def __init__(self, world, ejected, to_slot):
+        super().__init__()
+        self.world = world
+        self.ejected = int(ejected)
+        self.to_slot = int(to_slot)
+        self.refused = False
+
+    def post(self, url, content=None, headers=None, cookies=None):
+        body = json.loads(content.decode("utf-8"))
+        self.bodies.append(body)
+        items = body.get("items") or []
+        if not self.refused:
+            self.refused = True
+            # The ejection lands even though the transaction does not.
+            self.world.players[self.ejected] = dataclasses.replace(
+                self.world.players[self.ejected], current_slot=self.to_slot,
+            )
+            msg = "Too many players in the UTIL slot (maximum 1)"
+            return _Resp(
+                {"messages": [msg],
+                 "details": [{"message": msg,
+                              "type": "TRAN_ROSTER_SLOT_LIMIT_EXCEEDED"}]},
+                status=409,
+            )
+        # ESPN drops an item whose ``from`` slot no longer matches the roster,
+        # answering 200 and echoing it back. This is what punished the stale
+        # snapshot: every item the retry sent for Edey said ``from: IR``.
+        honored = [
+            i for i in items
+            if int(self.world.players[int(i["playerId"])].current_slot)
+            == int(i["fromLineupSlotId"])
+        ]
+        self.world.apply(honored)
+        return _Resp({"id": "tx", "status": "EXECUTED", "items": items})
+
+
+class TestARejectedPacketMayHaveMovedSomebody(unittest.TestCase):
+    """A 409 is not proof the roster is as we last read it.
+
+    The retry used to run from the pre-write snapshot. On 2026-11-30 that cost
+    a game: the plan believed Edey was still on IR, so every item it sent for
+    him carried ``from: IR``, ESPN discarded them with a 200, and the step
+    planner -- ordering the batch around a UTIL seat it thought was about to
+    open -- gave up with "no safe order exists" and left G empty for the day.
+    """
+
+    CAP = {G: 1, UTIL: 1, BE: 5, IR: 1}
+
+    def _world(self):
+        roster = [
+            _player(1, "George", G, eligible=(G, UTIL, BE)),
+            _player(2, "Poeltl", UTIL, eligible=(UTIL, BE)),
+            _player(3, "Edey", IR, eligible=(UTIL, BE, IR)),
+            _player(4, "Burries", BE, eligible=(G, UTIL, BE)),
+            _player(5, "Whitmore", BE, eligible=(UTIL, BE)),
+        ]
+        return _World(roster, self.CAP)
+
+    def _writer(self, world):
+        cfg = EspnConfig(league_id=1, team_id=7, espn_s2="s2", swid="{X}",
+                         season=2027)
+        settings = _settings(lineup_slot_counts=dict(self.CAP))
+        http = _EjectingClient(world, ejected=3, to_slot=UTIL)
+        return EspnWrite(cfg, http, _WorldRead(world, settings),
+                         shadow_mode=False), http
+
+    TARGET = {1: BE, 2: BE, 3: BE, 4: G, 5: UTIL}
+
+    def test_the_retry_plans_from_where_espn_says_the_player_is(self):
+        world = self._world()
+        w, http = self._writer(world)
+        w.set_lineup(dict(self.TARGET), scoring_period=5)
+        # Every item sent for the ejected player after the refusal must carry
+        # the slot ESPN moved him to, not the one we last read.
+        after = [b for b in http.bodies[1:]]
+        sent = [int(i["fromLineupSlotId"])
+                for b in after for i in (b.get("items") or [])
+                if int(i["playerId"]) == 3]
+        self.assertTrue(sent, "the retry never addressed the ejected player")
+        self.assertNotIn(IR, sent, "retry still thinks he is on IR")
+        self.assertEqual(set(sent), {UTIL})
+
+    def test_the_starting_slot_does_not_end_the_day_empty(self):
+        """The consequence the owner actually felt."""
+        world = self._world()
+        w, _ = self._writer(world)
+        try:
+            w.set_lineup(dict(self.TARGET), scoring_period=5)
+        except EspnError:
+            pass  # a part-applied write still must not leave G empty
+        slots = {p.player_id: int(p.current_slot)
+                 for p in world.entries()}
+        self.assertEqual(slots[4], G, "G left empty; Burries never arrived")
+
+    def test_the_whole_target_is_reached(self):
+        world = self._world()
+        w, _ = self._writer(world)
+        result = w.set_lineup(dict(self.TARGET), scoring_period=5)
+        slots = {p.player_id: int(p.current_slot) for p in world.entries()}
+        self.assertEqual(slots, dict(self.TARGET))
+        self.assertTrue(result.ok)

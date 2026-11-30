@@ -800,6 +800,47 @@ slot capacity is enforced. It sizes `BE` at the active roster and leaves `IR`
 untouched -- IR *is* a real cap, on its size and on ESPN's injury-designation
 eligibility.
 
+### A 409 from ESPN does not mean the roster is untouched
+
+The companion to the section below, and it bites the other way round. A `200`
+can mean nothing happened; a `409` can mean something did.
+
+ESPN validates a lineup transaction as a whole, and on its way to rejecting
+one it may **fix the roster first**. The case that found this was an IR
+ejection. A player parked on IR whose designation improves -- `OUT` to
+`DAY_TO_DAY` -- no longer qualifies for the slot, and ESPN does not move him
+when the designation changes. It moves him the next time anything touches the
+roster, into the first open seat, and that happens *during* the transaction
+that is about to be refused.
+
+On 2026-11-30 in Dynassty that seat was the one the packet had just freed.
+Zach Edey went from IR into UTIL, Cam Whitmore's intended seat; the write came
+back `Too many players in the UTIL slot (maximum 4)`.
+
+The damage was in the retry, not the refusal. The stepwise fallback re-planned
+from the roster read *before* the write, where Edey was still on IR, so:
+
+- every item it sent for him carried `fromLineupSlotId: IR`, which no longer
+  matched what ESPN held, and ESPN discards a mismatched item with a `200`
+  rather than an error;
+- the step planner ordered the batch believing a UTIL seat was about to open,
+  and when it did not, stopped with *no safe order exists*.
+
+Keyonte George had already been moved out of G and Brayden Burries never
+arrived, so the G slot stood empty. Today's sweeps were at 15:15, 15:45, 16:15
+and 18:15 -- the error's own promise that "the next sweep will re-solve it"
+was six hours from being true, against a 16:00 tip.
+
+So: **after any refusal, re-read before retrying.** This is the same rule as
+the section below, applied to the other status code, and the stepwise writer
+re-reads after every step for exactly this reason -- the 409 entry point was
+the one place still planning its first step against a snapshot.
+
+One consequence worth keeping in mind when reading a log: a player can leave
+IR without the app asking, so an `IR ->` move in a plan is a statement about
+where he was at read time and not a promise about where ESPN will have him a
+second later.
+
 ### A 200 from ESPN does not mean the lineup changed
 
 This was the cause of the `Too many players in the SG slot (maximum 1)`

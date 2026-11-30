@@ -8,6 +8,29 @@ All notable changes to this app are documented here. The format follows
 
 ### Fixed
 
+- **A slot-limit rejection was retried from the roster as it was *before* the
+  write, so the retry could address players where they no longer were.** A 409
+  is not evidence that nothing happened: ESPN validates the whole transaction,
+  and on its way to rejecting one it may correct the roster itself.
+
+  2026-11-30, Dynassty. Zach Edey was parked on IR with his designation
+  improved to DAY_TO_DAY, which no longer qualifies. The plan asked for
+  `Edey IR->BE` among five moves; ESPN ejected him from IR into the first open
+  seat -- UTIL, the very seat the packet had freed for Cam Whitmore -- and then
+  rejected the packet with `Too many players in the UTIL slot`. The stepwise
+  retry ran from the pre-write snapshot, so it still believed Edey was on IR.
+  Every item it sent for him carried `fromLineupSlotId: IR`, which no longer
+  matched, so ESPN discarded them with a 200; and `plan_lineup_steps`, ordering
+  the batch around a UTIL seat it thought was about to open, gave up with "no
+  safe order exists". Keyonte George had already left G and Brayden Burries
+  never arrived, so **G stood empty** with the next sweep six hours away.
+
+  The retry now re-reads the roster first, which is the rule the silent-drop
+  path beside it already followed and the one `_set_lineup_stepwise`'s own
+  docstring states: plan against what ESPN reports, never against what we
+  asked for. The 409 path was the last place planning its first step against
+  a fiction.
+
 - **A player with no recent games was priced on his preseason projection
   alone, which put men who had not played all season at the top of the
   add/drop board.** `per_game_mean` anchors on ESPN's season projection and

@@ -393,8 +393,43 @@ class EspnWrite:
                 "ESPN refused the lineup on a slot limit (%s); retrying it one "
                 "safe step at a time", exc,
             )
+            # Re-read first. A 409 is not evidence that the roster is as we
+            # last saw it: ESPN validates the whole transaction, and on its way
+            # to rejecting one it may *correct* the roster itself.
+            #
+            # 2026-11-30, Dynassty. Zach Edey sat on IR with his designation
+            # improved to DAY_TO_DAY, which no longer qualifies. The plan asked
+            # for ``Edey IR->BE`` among five moves; ESPN ejected him from IR
+            # into the first free seat -- UTIL -- and rejected the packet with
+            # ``Too many players in the UTIL slot``. The retry then ran from
+            # the pre-write snapshot, so it still believed Edey was on IR. Two
+            # things went wrong at once, and both are this one line: every item
+            # it sent for him carried ``fromLineupSlotId: IR``, which no longer
+            # matched, so ESPN discarded them with a 200; and
+            # ``plan_lineup_steps`` ordered the batch believing a UTIL seat was
+            # about to open, so when it did not the retry gave up with "no safe
+            # order exists" and left G empty for the day.
+            #
+            # This is the same rule the silent-drop path below already follows
+            # by passing its read-back, and the one this method's docstring
+            # states: plan against what ESPN reports, never against what we
+            # asked for. The 409 path was the one place still planning step one
+            # against a fiction.
+            #
+            # A read-back that fails leaves ``current`` as the only roster we
+            # have. The stepwise path verifies every step against a fresh read
+            # anyway, so a stale first step is caught rather than believed --
+            # which is strictly better than abandoning the write outright.
+            fresh = self._readback(team_id, int(period))
+            if fresh is None:
+                log.warning(
+                    "could not re-read the roster after the slot-limit "
+                    "rejection; retrying from the pre-write roster, which may "
+                    "be out of date",
+                )
             return self._set_lineup_stepwise(
-                team_id, current, target, settings, int(period), items,
+                team_id, fresh if fresh is not None else current,
+                target, settings, int(period), items,
             )
 
         after = self._readback(team_id, int(period))

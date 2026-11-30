@@ -512,6 +512,12 @@ class Autopilot:
             "the worse of that and the injury designation, so a player who has "
             "not played is no longer priced on his preseason projection"
         )
+        log.info(
+            "write: a slot-limit 409 now re-reads the roster before the "
+            "stepwise retry; ESPN can move a player (an IR ejection, say) "
+            "while refusing the packet, and a retry planned from the "
+            "pre-write snapshot addresses him where he no longer is"
+        )
 
         for lg in self.leagues:
             try:
