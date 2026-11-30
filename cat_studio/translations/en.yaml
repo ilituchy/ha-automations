@@ -1,0 +1,46 @@
+---
+configuration:
+  cat_name:
+    name: Cat's name
+  cat_description:
+    name: Cat description
+    description: >-
+      What your cat looks like, especially markings and which side they are
+      on, so every image keeps them.
+  gemini_api_key:
+    name: Gemini API key
+    description: From aistudio.google.com/apikey. Image models need billing turned on.
+  image_model:
+    name: Image model
+  text_model:
+    name: Text model
+    description: Writes the scene ideas and captions.
+  generate_time:
+    name: Generate time
+    description: New photos are made at this time every day (HH:MM).
+  candidates_per_day:
+    name: Photos per day
+  golden_hour_every:
+    name: Golden hour every
+    description: About one photo in this many gets golden-hour light.
+  post_times:
+    name: Post times
+    description: One queued post goes out at each of these times (HH:MM).
+  notify_service:
+    name: Notify service
+    description: Your phone's notify service without "notify.", e.g. mobile_app_iphone.
+  posting_enabled:
+    name: Posting enabled
+    description: Off keeps the queue as it is. Needs Instagram and image hosting set up.
+  instagram_user_id:
+    name: Instagram user ID
+  instagram_access_token:
+    name: Instagram access token
+  github_repo:
+    name: GitHub repo
+    description: Public repo (owner/name) that hosts each image just before it posts.
+  github_token:
+    name: GitHub token
+    description: Fine-grained token for that repo only, Contents read and write.
+  log_level:
+    name: Log level

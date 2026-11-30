@@ -22,6 +22,7 @@ one does not pull in the others.
 | App | Version | Description |
 | --- | --- | --- |
 | [NBA Fantasy Autopilot](./nba_autopilot/) | 0.1.0 | Manages one or more ESPN fantasy basketball teams: sets lineups, handles IR, asks before anything irreversible |
+| [Cat Studio](./cat_studio/) | 0.1.0 | Daily AI photos of your cat from your own reference shots, approved in the sidebar and posted to Instagram on a schedule |
 
 Per-app setup lives in that app's `DOCS.md` — for the autopilot, that includes
 extracting ESPN session cookies and finding your notification target and user

@@ -1,0 +1,22 @@
+#!/command/with-contenv bashio
+# ==============================================================================
+# Cat Studio -- the ingress page plus the daily generate / post schedule.
+# The Python app reads /data/options.json itself; only the log level is read here.
+# ==============================================================================
+declare log_level
+log_level=$(bashio::config 'log_level' 'info')
+bashio::log.level "${log_level}"
+
+if ! bashio::config.has_value 'gemini_api_key'; then
+    bashio::log.warning "No Gemini API key set yet. Open the app's Configuration tab; the page will say the same."
+fi
+
+export STUDIO_DATA="/data"
+export STUDIO_OPTIONS="/data/options.json"
+export STUDIO_INGRESS_ONLY="1"
+export STUDIO_PORT="8099"
+export STUDIO_LOG_LEVEL="${log_level}"
+
+bashio::log.info "Starting Cat Studio..."
+cd /app || bashio::exit.nok "Could not change to /app"
+exec python3 -m studio.web
