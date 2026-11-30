@@ -525,6 +525,12 @@ class Autopilot:
             "read fails, so an open roster spot ESPN has already filled can "
             "no longer produce a pickup with nothing going out"
         )
+        log.info(
+            "ha.bridge: the notification deep link now resolves from either "
+            "side of the event loop; it was looked up with asyncio.run, which "
+            "refuses to run inside a running loop, so the first notification "
+            "sent from the approval loop lost the link for every one after it"
+        )
 
         for lg in self.leagues:
             try:

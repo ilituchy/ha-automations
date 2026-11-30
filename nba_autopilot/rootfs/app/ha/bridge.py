@@ -26,6 +26,7 @@ module emits therefore embeds the run id, and ``state.decide`` re-checks it.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
 import logging
 import os
@@ -48,6 +49,12 @@ SUPERVISOR_ROOT = "http://supervisor"
 
 #: Distinguishes "not looked up yet" from a resolved ``None``, so a failed
 #: lookup is cached instead of retried on every single notification.
+#: How long :meth:`HaBridge._ws_sync` waits on the worker thread. Only the
+#: off-thread branch needs it: the on-thread branch is reached from startup,
+#: where a hang is visible, while this one blocks a running event loop and a
+#: hang there would stall the approval queue behind it.
+WS_SYNC_TIMEOUT = 20.0
+
 _UNRESOLVED = object()
 
 #: 6 hours, matching the proposal TTL in state.py. iOS dismisses the
@@ -296,10 +303,44 @@ class HaBridge:
         event loop exists, so it owns a short-lived loop of its own.
         """
         try:
-            return asyncio.run(self._ws_command({"type": "cloud/status"}))
+            return self._ws_sync({"type": "cloud/status"})
         except Exception as exc:  # noqa: BLE001 - startup diagnostic only
             log.warning("cloud/status failed: %s", exc)
             return None
+
+    def _ws_sync(self, msg: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+        """:meth:`_ws_command` from a caller that is not itself a coroutine.
+
+        ``asyncio.run`` owns the thread's event loop for its duration, so it
+        raises outright when one is already running -- and this class has two
+        synchronous callers that can be reached from either side.
+        :meth:`cloud_status` runs from ``startup_checks``, before any loop
+        exists. :meth:`deep_link` is resolved lazily on the first notification
+        that wants a destination, and that notification is just as likely to
+        come from the 09:00 run, which has no loop, as from the approval loop,
+        which is a coroutine.
+
+        On 2026-11-30 it came from the approval loop:
+
+            ha.bridge: could not read the panel registry: asyncio.run() cannot
+            be called from a running event loop.
+
+        So: a short-lived loop on this thread when there is none, and a worker
+        thread with its own loop when there is. Blocking the running loop for
+        one WebSocket round trip is acceptable, and the alternative is not --
+        both callers are synchronous by signature, as is the whole notification
+        path above them, and making that path async to resolve a sidebar route
+        would be the tail wagging the dog. The socket is opened inside the
+        coroutine, so nothing loop-bound crosses the thread boundary.
+        """
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(self._ws_command(msg))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(
+                lambda: asyncio.run(self._ws_command(msg))
+            ).result(timeout=WS_SYNC_TIMEOUT)
 
     async def _ws_command(self, msg: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         """Send one command on a throwaway socket and return its result."""
@@ -371,7 +412,7 @@ class HaBridge:
             return None
 
         try:
-            panels = asyncio.run(self._ws_command({"type": "get_panels"})) or {}
+            panels = self._ws_sync({"type": "get_panels"}) or {}
         except Exception as exc:  # noqa: BLE001 - a dead link is survivable
             log.warning("could not read the panel registry: %s. Notifications "
                         "will have no tappable destination.", exc)

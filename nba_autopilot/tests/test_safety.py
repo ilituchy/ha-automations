@@ -9,6 +9,7 @@ one asserts no HTTP request was attempted.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sqlite3
@@ -934,6 +935,47 @@ class TestNotificationDeepLink(unittest.TestCase):
             b.notify(title="t", message="m", tag="x")
         self.assertEqual(len(calls), 1, "slug lookup should happen once")
         self.assertEqual(len(b.sent), 5, "notifications must still be sent")
+
+    def test_the_route_resolves_from_inside_a_running_event_loop(self):
+        """2026-11-30. ``asyncio.run`` refuses to run inside a running loop.
+
+        The resolution is lazy, so whichever notification first wants a
+        destination pays for it -- and that day it was one sent from
+        ``execute_approved``, which is a coroutine::
+
+            ha.bridge: could not read the panel registry: asyncio.run() cannot
+            be called from a running event loop.
+
+        The failure is cached by design, so one approval tap cost every
+        notification after it its tappable destination for the life of the
+        process. Both of this class's synchronous WebSocket callers are
+        reachable from both sides of the loop, which is what ``_ws_sync`` is
+        for.
+        """
+        b = self._bridge(self._ok("d0cfb82c_nba_autopilot"), panels=self.PANELS)
+
+        async def from_the_approval_loop():
+            return b.deep_link()
+
+        self.assertEqual("/d0cfb82c_nba_autopilot",
+                         asyncio.run(from_the_approval_loop()))
+        self.assertEqual(["get_panels"], [c["type"] for c in b.ws_calls])
+
+    def test_cloud_status_also_works_from_inside_the_loop(self):
+        """The other synchronous caller, for the same reason.
+
+        It runs from ``startup_checks`` today, where there is no loop, so this
+        is a guard rather than a fix: nothing should have to know which side
+        of the loop it is on to ask the Supervisor a question.
+        """
+        b = self._bridge(self._ok("d0cfb82c_nba_autopilot"),
+                         panels={"remote_connected": True})
+
+        async def from_a_coroutine():
+            return b.cloud_status()
+
+        self.assertEqual({"remote_connected": True},
+                         asyncio.run(from_a_coroutine()))
 
     def test_a_successful_lookup_is_cached_too(self):
         b = self._bridge(self._ok("d0cfb82c_nba_autopilot"), panels=self.PANELS)
