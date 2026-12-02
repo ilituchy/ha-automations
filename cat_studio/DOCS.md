@@ -1,23 +1,29 @@
 # Cat Studio
 
-Makes new AI photos of your cat every morning from your own reference shots,
-lets you approve them from the Home Assistant sidebar, and posts approved
-photos to Instagram on a schedule.
+Picks photos of your cat from your own library every morning, polishes their
+lighting and tone with AI, lets you approve them from the Home Assistant
+sidebar, and posts approved photos to Instagram on a schedule.
 
 ## How it works
 
-1. At **Generate time** (default 06:00) the app writes fresh scene ideas and
-   captions with a Gemini text model, renders each scene with a Gemini image
-   model using your reference photos, and notifies your phone.
-2. Open **Cat Studio** in the sidebar. For each photo: **Add to queue**,
-   **New take** (same scene, new image) or **Remove**. Captions and hashtags
-   are editable before you approve.
+1. At **Generate time** (default 06:00) the app picks unused photos from your
+   library, leaving out near-duplicates and the blurriest shots, and never
+   using a photo twice. A Gemini image model re-grades each one's lighting,
+   exposure and color only, a Gemini text model writes a caption from what is
+   in the photo, and your phone is notified.
+2. Open **Cat Studio** in the sidebar. Each card shows the edit with your
+   original beside it. **Add to queue**, **Use original** / **Use edit**,
+   **New edit** (a different grade) or **Remove**. Captions and hashtags are
+   editable before you approve.
 3. Approved photos post in queue order, one per **Post time** (default 09:00
    and 18:00), while **Posting enabled** is on. An empty queue at a post time
    sends a notification and posts nothing.
 
-About one photo in every **Golden hour every** gets golden-hour light; the
-rest rotate through window light, lamp light, daylight, dusk and sunset.
+About one photo in every **Golden hour every** gets a warm golden-hour grade;
+the rest rotate through bright and airy, cozy film, moody and crisp daylight.
+
+**Post source** can also be `ai` (generated scenes from the reference photos)
+or `mix` (your photos, with one generated scene in every **AI scene every**).
 
 `sensor.cat_studio_queue` reports the queue length, with the next post time
 and caption, the number awaiting review and the last post's link as attributes.
@@ -30,11 +36,17 @@ Create a key at aistudio.google.com/apikey. Image models need billing on the
 key's Google Cloud project; the free tier allows none. Paste it into
 **Gemini API key**.
 
-### Reference photos
+### Your photos
 
-Upload 5-10 clear photos of your cat on the page under **Reference photos**.
-Every image is made from all of them. Describe the cat's markings in **Cat
-description** so the model keeps them, e.g. which side a patch is on.
+Add photos under **Your photos** on the page, as many as you like. Export
+them from Apple Photos as JPEG (HEIC is not read). They are stored at up to
+2048 px on the long side.
+
+### Reference photos (AI scenes only)
+
+For `ai` or `mix`, upload 5-10 clear photos of your cat under **Reference
+photos**, and describe the cat's markings in **Cat description**, e.g. which
+side a patch is on.
 
 ### Instagram
 

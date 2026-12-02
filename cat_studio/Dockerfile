@@ -4,7 +4,7 @@
 # BUILD_FROM is only passed when a build file exists.
 FROM ghcr.io/home-assistant/base-python:3.13-alpine3.24-2026.06.1
 
-ARG BUILD_VERSION="0.1.0"
+ARG BUILD_VERSION="0.2.0"
 ARG BUILD_ARCH="amd64"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -21,7 +21,7 @@ COPY rootfs /
 LABEL \
     io.hass.type="app" \
     io.hass.name="Cat Studio" \
-    io.hass.description="Daily AI photos of your cat, approved in Home Assistant and posted on a schedule." \
+    io.hass.description="Daily posts of your cat from your own photos, approved in Home Assistant and posted on a schedule." \
     io.hass.url="https://github.com/ilituchy/ha-automations/tree/main/cat_studio" \
     io.hass.version="${BUILD_VERSION}" \
     io.hass.arch="${BUILD_ARCH}" \

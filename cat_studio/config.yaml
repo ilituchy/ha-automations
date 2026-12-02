@@ -1,11 +1,11 @@
 ---
 slug: cat_studio
 name: Cat Studio
-version: "0.1.0"
+version: "0.2.0"
 description: >-
-  Daily AI photos of your cat from your own reference shots. You approve them
-  in the sidebar, approved posts queue up, and they post to Instagram on a
-  schedule.
+  Daily posts of your cat from your own photos, with the lighting and tone
+  polished by AI. You approve them in the sidebar, approved posts queue up,
+  and they post to Instagram on a schedule.
 url: https://github.com/ilituchy/ha-automations/tree/main/cat_studio
 
 arch:
@@ -25,6 +25,11 @@ panel_icon: mdi:cat
 panel_title: Cat Studio
 
 options:
+  # Where posts come from: "photos" (your library, lighting and tone edited),
+  # "ai" (generated scenes from the reference photos) or "mix" (photos, with
+  # every ai_every-th post a generated scene).
+  source: photos
+  ai_every: 7
   cat_name: ""
   # What the cat looks like, so every image keeps the real markings.
   cat_description: ""
@@ -52,6 +57,8 @@ options:
   log_level: info
 
 schema:
+  source: list(photos|ai|mix)
+  ai_every: int(2,30)
   cat_name: str?
   cat_description: str?
   gemini_api_key: password?

@@ -163,3 +163,79 @@ def render(key: str, model: str, cat_name: str, cat_desc: str, scene: str, light
                 return base64.b64decode(d["data"])
     reason = (resp.get("candidates") or [{}])[0].get("finishReason") or resp.get("promptFeedback")
     raise GeminiError("Gemini returned no image (%s)" % (reason or "no reason given"))
+
+
+# ---------------------------------------------------------------------------
+# Your own photos: a lighting and color grade, nothing else.
+# ---------------------------------------------------------------------------
+
+#: The owner's rule for real photos: the edit adjusts light and tone to make
+#: the photo look cooler, and changes nothing in it.
+GOLDEN_GRADE = ("a warm golden-hour grade: soft amber warmth, a gentle glow on the highlights of the white fur, "
+                "slightly lifted shadows, like late-afternoon sun")
+OTHER_GRADES = [
+    "a clean, bright, airy grade: balanced exposure, true whites in the fur, crisp but natural contrast",
+    "a warm, cozy film-like grade: soft contrast, creamy highlights, slightly warm shadows",
+    "a moody, cinematic grade: deeper shadows, rich but natural colors, soft light on the cat's face",
+    "a crisp daylight grade: corrected white balance, vivid but realistic color, clear detail in the fur",
+]
+
+
+def pick_grade(made: int, every: int) -> Tuple[str, bool]:
+    if every <= 1 or made % every == every - 1:
+        return GOLDEN_GRADE, True
+    return random.choice(OTHER_GRADES), False
+
+
+def edit_photo(key: str, model: str, photo: bytes, grade: str) -> bytes:
+    """Re-grade a real photo's lighting and tone. Returns image bytes."""
+    prompt = (
+        "This is a real photo of my cat. Edit ONLY its lighting, exposure, white balance and color grade, applying "
+        f"{grade}. Everything else must stay exactly as it is: the same cat with the same face, eyes, expression, "
+        "fur, markings, body and pose; the same background, objects and people; the same framing and crop. "
+        "Do not add, remove, move, reshape, retouch, smooth, beautify or restyle anything, and do not change any "
+        "detail of the cat. No text, borders or vignettes. Return the same photograph with better light and color."
+    )
+    body = {
+        "contents": [{"parts": [{"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(photo).decode()}},
+                                {"text": prompt}]}],
+        "generationConfig": {"responseModalities": ["IMAGE"], "imageConfig": {"aspectRatio": "4:5"}},
+    }
+    resp = _call(model, key, body)
+    for cand in resp.get("candidates", []):
+        for p in (cand.get("content") or {}).get("parts", []):
+            d = p.get("inline_data") or p.get("inlineData")
+            if d and d.get("data"):
+                return base64.b64decode(d["data"])
+    reason = (resp.get("candidates") or [{}])[0].get("finishReason") or resp.get("promptFeedback")
+    raise GeminiError("Gemini returned no edited image (%s)" % (reason or "no reason given"))
+
+
+def caption_photo(key: str, model: str, cat: str, photo: bytes, recent: List[str], today: datetime) -> Dict:
+    """Caption and hashtags written from what is actually in the photo."""
+    prompt = f"""This is a real photo of {cat or 'the cat'}, a big, very fluffy white cat with a black cap patch,
+posted on his Instagram account. His personality is calm, unimpressed and slightly regal.
+
+Write the caption in his voice: dry and deadpan, about exactly what is happening in this photo, one or two short
+lines, at most one emoji. Today is {today.strftime('%B')} {today.day}; only mention a season or holiday if the photo
+fits it. Do not reuse the wording of these recent captions:
+{chr(10).join('- ' + c for c in recent[-30:]) or '- (none yet)'}
+
+Also give 8 to 12 relevant hashtags without the # sign, mixing broad (cats, catsofinstagram) and niche.
+
+Return JSON: {{"caption": "...", "hashtags": ["..."]}}"""
+    body = {
+        "contents": [{"parts": [{"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(photo).decode()}},
+                                {"text": prompt}]}],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 1.0},
+    }
+    resp = _call(model, key, body, timeout=90)
+    try:
+        text = "".join(p.get("text", "") for p in resp["candidates"][0]["content"]["parts"])
+        o = json.loads(text)
+        if isinstance(o, list):
+            o = o[0]
+    except (KeyError, IndexError, ValueError) as e:
+        raise GeminiError("Gemini returned a caption I could not read (%s)" % type(e).__name__)
+    tags = [str(t).lstrip("#").replace(" ", "") for t in (o.get("hashtags") or []) if str(t).strip()]
+    return {"caption": str(o.get("caption") or "").strip(), "hashtags": tags[:15]}

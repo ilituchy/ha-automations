@@ -1,5 +1,13 @@
 ---
 configuration:
+  source:
+    name: Post source
+    description: >-
+      photos = your own photos with the lighting and tone polished; ai =
+      generated scenes; mix = photos with an occasional generated scene.
+  ai_every:
+    name: AI scene every
+    description: In mix mode, one post in this many is a generated scene.
   cat_name:
     name: Cat's name
   cat_description:

@@ -66,6 +66,12 @@ label.f{font-size:12px;color:var(--sub);margin-bottom:-4px}
 .strip .x{position:absolute;right:4px;top:4px;margin:0}.strip .x button{padding:2px 8px;border-radius:20px;font-size:13px;background:rgba(0,0,0,.55);color:#fff;border:0}
 .strip .t{position:absolute;left:0;right:0;bottom:0;font-size:11px;color:#fff;padding:12px 6px 4px;background:linear-gradient(transparent,rgba(0,0,0,.6))}
 .upl{display:flex;gap:10px;align-items:center;margin-top:10px;color:var(--sub);font-size:13px}
+.compare{display:flex;gap:10px;align-items:center}
+.compare a{position:relative;width:72px;flex:none;aspect-ratio:4/5;border-radius:8px;overflow:hidden;background:var(--chip)}
+.compare img{width:100%;height:100%;object-fit:cover;display:block}
+.compare span{position:absolute;left:0;right:0;bottom:0;font-size:10px;color:#fff;text-align:center;padding:8px 2px 2px;background:linear-gradient(transparent,rgba(0,0,0,.65))}
+.ctext{font-size:13px;color:var(--sub)}
+.strip div.lib{position:relative;aspect-ratio:1;border-radius:10px;overflow:hidden;background:var(--chip)}
 details summary{cursor:pointer;color:var(--sub);font-size:13px}
 details p{font-size:13px;color:var(--sub);margin:6px 0 0}
 """
@@ -73,21 +79,26 @@ details p{font-size:13px;color:var(--sub);margin:6px 0 0}
 JS = """
 <script>
 (function(){
-  var inp=document.getElementById('refs');if(!inp)return;
-  inp.addEventListener('change',async function(){
-    var msg=document.getElementById('upmsg');var n=0;
-    for(const f of inp.files){msg.textContent='Uploading '+(++n)+' of '+inp.files.length+'…';
-      var r=await fetch('refs',{method:'PUT',body:f,headers:{'Content-Type':f.type||'application/octet-stream'}});
-      if(!r.ok){msg.textContent='Upload failed: '+(await r.text());return;}}
-    location.reload();
-  });
+  function hook(inputId, msgId, path){
+    var inp=document.getElementById(inputId);if(!inp)return;
+    inp.addEventListener('change',async function(){
+      var msg=document.getElementById(msgId);var n=0,added=0,skipped=0,total=inp.files.length;
+      for(const f of inp.files){msg.textContent='Uploading '+(++n)+' of '+total+'…';
+        var r=await fetch(path,{method:'PUT',body:f,headers:{'Content-Type':f.type||'application/octet-stream'}});
+        if(r.status===200){added++;}else if(r.status===409||r.status===422){skipped++;}
+        else{msg.textContent='Upload failed: '+(await r.text());return;}}
+      msg.textContent='Added '+added+(skipped?', skipped '+skipped+' (duplicates or too small)':'')+'.';
+      setTimeout(function(){location.reload();},900);
+    });
+  }
+  hook('refs','upmsg','refs');hook('libup','libmsg','library');
 })();
 </script>
 """
 
 
-def _img(pid: str, thumb: bool, v) -> str:
-    return "img/%s%s.jpg?v=%s" % (_e(pid), "_t" if thumb else "", _e(int(v or 0)))
+def _img(pid: str, thumb: bool, v, variant: str = "") -> str:
+    return "img/%s%s%s.jpg?v=%s" % (_e(pid), "_" + variant if variant else "", "_t" if thumb else "", _e(int(v or 0)))
 
 
 def _tags(p: Dict) -> str:
@@ -97,16 +108,35 @@ def _tags(p: Dict) -> str:
 def candidate(p: Dict) -> str:
     v = p.get("regenerated") or p.get("created")
     badge = "<span class=badge>Golden hour</span>" if p.get("golden") else ""
+    if p.get("source") == "photo":
+        cur = p.get("variant") or "e"
+        other = "o" if cur == "e" else "e"
+        has_edit = not p.get("edit_error")
+        compare = """<div class=compare><a href="%s" target=_blank><img src="%s" alt=""><span>%s</span></a>
+<div class=ctext>%s</div></div>""" % (
+            _img(p["id"], False, v, other), _img(p["id"], True, v, other),
+            "Edited" if other == "e" else "Your original",
+            ("Posting the <b>edit</b>." if cur == "e" else "Posting <b>your original</b>.") if has_edit
+            else "Gemini couldn't edit this one, so it posts as you took it.")
+        switch = ("<button name=op value=variant_%s>Use %s</button>" % (other, "edit" if other == "e" else "original")
+                  if has_edit else "")
+        details = "<details><summary>Grade</summary><p>%s</p></details>" % _e(p.get("lighting"))
+        regen = "New edit"
+    else:
+        compare, switch = "", ""
+        details = "<details><summary>Scene · AI generated</summary><p>%s</p></details>" % _e(p.get("scene"))
+        regen = "New take"
     return """<div class=card id="c-%(id)s"><a class=img href="%(full)s" target=_blank>
 <img src="%(thumb)s" alt="" loading=lazy>%(badge)s</a>
-<form method=post action=act><input type=hidden name=id value="%(id)s">
+<form method=post action=act><input type=hidden name=id value="%(id)s">%(compare)s
 <label class=f>Caption</label><textarea name=caption rows=2>%(cap)s</textarea>
 <label class=f>Hashtags</label><input type=text name=tags value="%(tags)s">
-<details><summary>Scene</summary><p>%(scene)s</p></details>
-<div class=actions><button class=primary name=op value=approve>Add to queue</button>
-<button name=op value=regen>New take</button><button class=quiet name=op value=remove>Remove</button></div>
+%(details)s
+<div class=actions><button class=primary name=op value=approve>Add to queue</button>%(switch)s
+<button name=op value=regen>%(regen)s</button><button class=quiet name=op value=remove>Remove</button></div>
 </form></div>""" % {"id": _e(p["id"]), "full": _img(p["id"], False, v), "thumb": _img(p["id"], True, v),
-                    "badge": badge, "cap": _e(p.get("caption")), "tags": _e(_tags(p)), "scene": _e(p.get("scene"))}
+                    "badge": badge, "cap": _e(p.get("caption")), "tags": _e(_tags(p)), "details": details,
+                    "compare": compare, "switch": switch, "regen": regen}
 
 
 def queue_row(p: Dict, i: int, n: int, slot: Optional[datetime], now: datetime, posting: bool) -> str:
@@ -122,7 +152,7 @@ def queue_row(p: Dict, i: int, n: int, slot: Optional[datetime], now: datetime, 
         "disabled" if i == 0 else "", "disabled" if i == n - 1 else "")
 
 
-def render(snap: Dict, refs: List[str], opts: Dict, job: Optional[str], started: Optional[float],
+def render(snap: Dict, refs: List[str], lib: Dict, opts: Dict, job: Optional[str], started: Optional[float],
            error: Optional[str], note: Optional[str], ig_ok: bool, ig_msg: str, now: datetime) -> str:
     name = (opts.get("cat_name") or "").strip() or "your cat"
     times = ha.parse_times(opts.get("post_times"))
@@ -138,8 +168,11 @@ def render(snap: Dict, refs: List[str], opts: Dict, job: Optional[str], started:
     else:
         bits.append("Posting is off" + (" · " + ig_msg if not ig_ok else ""))
     gt = ha.parse_times([opts.get("generate_time") or "06:00"])
+    source = opts.get("source") or "photos"
     if gt:
-        bits.append("%d new photos daily at %s" % (n_cand, ha.clock(now.replace(hour=gt[0][0], minute=gt[0][1]))))
+        bits.append("%d new %s daily at %s" % (
+            n_cand, {"photos": "photos from your library", "ai": "AI scenes", "mix": "posts"}.get(source, "photos"),
+            ha.clock(now.replace(hour=gt[0][0], minute=gt[0][1]))))
 
     banners = ""
     if job:
@@ -178,11 +211,22 @@ def render(snap: Dict, refs: List[str], opts: Dict, job: Optional[str], started:
         posted_html = "<section><div class=sec><h2>Posted<span class=count>%d</span></h2></div><div class=strip>%s</div></section>" % (
             len(snap["posted"]), "".join(tiles))
 
+    lib_tiles = "".join("<div class=lib><img src='lib/%s_t.jpg' alt='' loading=lazy></div>" % _e(i)
+                        for i in lib["recent"])
+    low = " Running low: add more photos." if (source != "ai" and lib["unused"] < 2 * n_cand) else ""
+    lib_html = """<section id=library><div class=sec><h2>Your photos<span class=count>%d unused of %d</span></h2></div>
+<div class=strip>%s</div>
+<div class=upl><label class=btn>Add photos<input id=libup type=file accept="image/*" multiple hidden></label>
+<span id=libmsg>Add as many as you like. Blurry shots and near-duplicates are skipped automatically, and no photo is used twice.%s</span></div></section>""" % (
+        lib["unused"], lib["total"], lib_tiles, _e(low))
+    if source != "ai" and not lib["total"]:
+        banners += "<div class='banner err'>No photos in your library yet. Add some under Your photos below.</div>"
+
     ref_tiles = "".join(
         "<div class=ref><img src='ref/%s' alt='' loading=lazy><form class=x method=post action=act>"
         "<input type=hidden name=op value=delref><input type=hidden name=ref value='%s'>"
         "<button title='Remove'>✕</button></form></div>" % (_e(r), _e(r)) for r in refs)
-    refs_html = """<section><div class=sec><h2>Reference photos<span class=count>%d</span></h2></div>
+    refs_html = """<section><div class=sec><h2>Reference photos for AI scenes<span class=count>%d</span></h2></div>
 <div class=strip>%s</div>
 <div class=upl><label class=btn>Add photos<input id=refs type=file accept="image/*" multiple hidden></label>
 <span id=upmsg>Clear, well-lit shots of %s's face and markings work best. Every new photo uses all of them.</span></div></section>""" % (
@@ -194,8 +238,8 @@ def render(snap: Dict, refs: List[str], opts: Dict, job: Optional[str], started:
 %s
 <section id=review><div class=sec><h2>To review<span class=count>%d</span></h2></div>%s</section>
 <section id=queue><div class=sec><h2>Queue<span class=count>%d</span></h2>%s</div>%s</section>
-%s%s""" % (_e(" · ".join(bits)), busy, n_cand, banners, len(cands), cand_html, len(q), post_now, q_html,
-           posted_html, refs_html)
+%s%s%s""" % (_e(" · ".join(bits)), busy, n_cand, banners, len(cands), cand_html, len(q), post_now, q_html,
+           posted_html, lib_html, refs_html if source != "photos" else "")
     return """<!doctype html><html lang=en><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width, initial-scale=1"><meta name=referrer content=no-referrer>
 %s<title>Cat Studio</title><style>%s</style></head><body><main>%s</main>%s</body></html>""" % (refresh, CSS, body, JS)

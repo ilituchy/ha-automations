@@ -74,10 +74,18 @@ class Handler(BaseHTTPRequestHandler):
         if "/img/" in p or p.startswith("img/"):
             stem = last[:-4] if last.endswith(".jpg") else ""
             thumb = stem.endswith("_t")
-            pid = stem[:-2] if thumb else stem
-            if not ID_RE.match(pid):
+            stem = stem[:-2] if thumb else stem
+            variant = ""
+            if stem[-2:] in ("_o", "_e"):
+                stem, variant = stem[:-2], stem[-1]
+            if not ID_RE.match(stem):
                 return self.send_error(404)
-            return self._file(STORE.image_path(pid, thumb))
+            return self._file(STORE.image_path(stem, thumb, variant))
+        if "/lib/" in p or p.startswith("lib/"):
+            stem = last[:-6] if last.endswith("_t.jpg") else ""
+            if not ID_RE.match(stem):
+                return self.send_error(404)
+            return self._file(STORE.lib_path(stem, True))
         if "/ref/" in p or p.startswith("ref/"):
             if not REF_RE.match(last):
                 return self.send_error(404)
@@ -89,19 +97,30 @@ class Handler(BaseHTTPRequestHandler):
         opts = load_options()
         ig_ok, ig_msg = instagram.check(DATA, opts)
         e = ENGINE
-        body = page.render(STORE.snapshot(), STORE.ref_names(), opts, e.job, e.started, e.error, e.note,
+        body = page.render(STORE.snapshot(), STORE.ref_names(), STORE.lib_stats(), opts, e.job, e.started, e.error, e.note,
                            ig_ok, ig_msg, datetime.now())
         self._send(200, body.encode(), "text/html; charset=utf-8")
 
     def do_PUT(self):
-        """Reference photo upload: the raw image is the body."""
+        """Photo upload, the raw image as the body: ``library`` for your
+        photos, ``refs`` for AI-scene reference photos."""
         if not self._allowed():
             return
-        if not urlparse(self.path).path.rstrip("/").endswith("refs"):
-            return self.send_error(404)
+        path = urlparse(self.path).path.rstrip("/")
         n = int(self.headers.get("Content-Length") or 0)
         if not 0 < n <= MAX_UPLOAD:
             return self._send(413, b"Photo too large (25 MB max)", "text/plain")
+        if path.endswith("library"):
+            try:
+                lid, why = STORE.add_library(self.rfile.read(n))
+            except Exception as e:  # noqa: BLE001 -- PIL raises several types for bad input
+                log.warning("library upload rejected: %s", e)
+                return self._send(400, b"That file isn't an image I can read (HEIC: export as JPEG)", "text/plain")
+            if not lid:
+                return self._send(409 if why == "duplicate" else 422, why.encode(), "text/plain")
+            return self._send(200, lid.encode(), "text/plain")
+        if not path.endswith("refs"):
+            return self.send_error(404)
         try:
             name = STORE.add_ref(self.rfile.read(n))
         except Exception as e:  # noqa: BLE001 -- PIL raises several types for bad input
@@ -143,6 +162,9 @@ class Handler(BaseHTTPRequestHandler):
             e.start("Making new photos", lambda: e.generate())
         elif op == "postnow":
             e.start("Posting", lambda: e.post_next("manual"))
+        elif op in ("variant_o", "variant_e"):
+            STORE.use_variant(pid, op[-1])
+            e.note, e.error, anchor = None, None, "#review"
         elif op == "delref":
             STORE.drop_ref(f.get("ref", ""))
         threading.Thread(target=e.sync_sensor, daemon=True).start()
