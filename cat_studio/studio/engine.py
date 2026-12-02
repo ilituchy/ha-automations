@@ -104,10 +104,13 @@ class Engine:
         elif short:
             kinds = kinds[:len(kinds) - short]
         if not kinds:
+            empty = not self.store.lib_stats()["total"]
+            msg = ("Your photo library is empty. Add photos of %s on the Cat Studio page." if empty else
+                   "Every photo in the library has been used. Add more on the Cat Studio page.") % (
+                       (opts.get("cat_name") or "").strip() or "your cat")
             if notify:
-                ha.notify(opts.get("notify_service"), "Cat Studio: out of photos",
-                          "Every photo in the library has been used. Add more on the Cat Studio page.")
-            raise gemini.GeminiError("Every photo in the library has been used. Add more photos below.")
+                ha.notify(opts.get("notify_service"), "Cat Studio: no photos to use", msg)
+            raise gemini.GeminiError(msg)
 
         done, errors = 0, []
         for kind in kinds:
