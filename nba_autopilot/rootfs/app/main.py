@@ -538,6 +538,13 @@ class Autopilot:
             "is no longer reported as a failed write, and the refused-IR "
             "recovery behind it is no longer pre-empted"
         )
+        log.info(
+            "write: a slot limit refused mid-retry now re-reads and re-plans "
+            "instead of abandoning the write; the step planner only fills "
+            "slots ESPN just reported empty, so overflowing one means the "
+            "roster moved under us and clearing two men off IR takes two "
+            "refusals, not one"
+        )
 
         for lg in self.leagues:
             try:

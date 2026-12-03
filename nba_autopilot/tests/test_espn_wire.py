@@ -1996,6 +1996,167 @@ class _EjectingClient(_CapturingClient):
         return _Resp({"id": "tx", "status": "EXECUTED", "items": items})
 
 
+class _SerialEjectingClient(_CapturingClient):
+    """ESPN ejects players from IR one transaction at a time, refusing each.
+
+    The generalisation of :class:`_EjectingClient`, and the shape of
+    2026-12-03. Two men sat on IR with designations that no longer qualified
+    them. ESPN moves such a player the next time anything touches the roster,
+    into the first seat he is eligible for, and it does so *while* processing
+    the transaction it then refuses -- so clearing two of them takes two
+    refusals, not one. A fake that ejects only once cannot tell a retry that
+    re-reads from one that gives up at the first step.
+
+    ``ejections`` is ``[(player, slot, slot_name), ...]``, consumed in order.
+    """
+
+    def __init__(self, world, ejections):
+        super().__init__()
+        self.world = world
+        self.ejections = list(ejections)
+
+    def post(self, url, content=None, headers=None, cookies=None):
+        body = json.loads(content.decode("utf-8"))
+        self.bodies.append(body)
+        items = body.get("items") or []
+        if self.ejections:
+            pid, slot, name = self.ejections.pop(0)
+            self.world.players[int(pid)] = dataclasses.replace(
+                self.world.players[int(pid)], current_slot=int(slot),
+            )
+            msg = "Too many players in the %s slot (maximum 1)" % name
+            return _Resp(
+                {"messages": [msg],
+                 "details": [{"message": msg,
+                              "type": "TRAN_ROSTER_SLOT_LIMIT_EXCEEDED"}]},
+                status=409,
+            )
+        honored = [
+            i for i in items
+            if int(self.world.players[int(i["playerId"])].current_slot)
+            == int(i["fromLineupSlotId"])
+        ]
+        self.world.apply(honored)
+        return _Resp({"id": "tx", "status": "EXECUTED", "items": items})
+
+
+class TestASlotLimitMidSequenceIsNotTheEndOfTheSequence(unittest.TestCase):
+    """2026-12-03, Chairman's Fantasy. The whole write landed nothing.
+
+    Karl-Anthony Towns and Immanuel Quickley were both parked on IR and both
+    had improved to DAY_TO_DAY, so neither still qualified for it. The plan
+    asked for ``Towns IR->C; Quickley IR->BE; Bey SF->BE; George BE->G``. ESPN
+    put an ejected man into G -- empty, and the seat the step was filling with
+    Keyonte George -- and refused with ``Too many players in the G slot``.
+
+    The stepwise loop treated any refusal as fatal, so step one raised with
+    *nothing written*: on a three-game slate, two players who had a game that
+    night stayed on the bench while five slots held players who did not.
+
+    A slot limit at a step cannot mean the plan is wrong. ``plan_lineup_steps``
+    only ever fills a slot the roster ESPN just reported shows as empty, so
+    overflowing one means the roster moved under us -- which is a reason to
+    re-read, exactly as the 409 on the way *into* the stepwise path already
+    does.
+    """
+
+    TOWNS, QUICKLEY, BEY, GEORGE, ROLLINS = 1, 2, 3, 4, 5
+    CAP = {PG: 1, G: 1, C: 1, BE: 4, IR: 2}
+
+    def _world(self):
+        return _World([
+            _player(self.TOWNS, "Karl-Anthony Towns", IR,
+                    eligible=(C, BE, IR)),
+            _player(self.QUICKLEY, "Immanuel Quickley", IR,
+                    eligible=(PG, G, BE, IR)),
+            _player(self.BEY, "Saddiq Bey", C, eligible=(C, BE)),
+            _player(self.GEORGE, "Keyonte George", BE, eligible=(G, BE)),
+            _player(self.ROLLINS, "Ryan Rollins", PG, eligible=(PG, BE)),
+        ], self.CAP)
+
+    def _writer(self, world, ejections):
+        cfg = EspnConfig(league_id=1, team_id=7, espn_s2="s2", swid="{X}",
+                         season=2027)
+        settings = _settings(lineup_slot_counts=dict(self.CAP))
+        http = _SerialEjectingClient(world, ejections)
+        return EspnWrite(cfg, http, _WorldRead(world, settings),
+                         shadow_mode=False), http
+
+    #: Clear both men off IR and get George into the G slot.
+    TARGET = {TOWNS: C, QUICKLEY: BE, BEY: BE, GEORGE: G, ROLLINS: PG}
+
+    #: Two refusals: ESPN takes G on the opening packet and, having been asked
+    #: again, takes a bench seat on the first step.
+    ELECTIONS = ((QUICKLEY, G, "G"), (TOWNS, BE, "BE"))
+
+    def test_the_write_is_not_abandoned_at_step_one(self):
+        world = self._world()
+        w, _ = self._writer(world, self.ELECTIONS)
+        result = w.set_lineup(dict(self.TARGET), scoring_period=5)
+        self.assertTrue(result.ok)
+
+    def test_the_man_with_a_game_reaches_the_starting_slot(self):
+        """The consequence the owner felt: George sat on the bench."""
+        world = self._world()
+        w, _ = self._writer(world, self.ELECTIONS)
+        w.set_lineup(dict(self.TARGET), scoring_period=5)
+        slots = {p.player_id: int(p.current_slot) for p in world.entries()}
+        self.assertEqual(G, slots[self.GEORGE],
+                         "George never reached G; the slot scores zero")
+
+    def test_nobody_is_left_on_an_ir_slot_he_no_longer_qualifies_for(self):
+        world = self._world()
+        w, _ = self._writer(world, self.ELECTIONS)
+        w.set_lineup(dict(self.TARGET), scoring_period=5)
+        slots = {p.player_id: int(p.current_slot) for p in world.entries()}
+        self.assertNotEqual(IR, slots[self.TOWNS])
+        self.assertNotEqual(IR, slots[self.QUICKLEY])
+
+    def test_the_lineup_left_behind_is_legal(self):
+        world = self._world()
+        w, _ = self._writer(world, self.ELECTIONS)
+        w.set_lineup(dict(self.TARGET), scoring_period=5)
+        occupancy = {}
+        for p in world.entries():
+            occupancy[int(p.current_slot)] = occupancy.get(
+                int(p.current_slot), 0) + 1
+        for slot, n in occupancy.items():
+            self.assertLessEqual(n, self.CAP[slot],
+                                 "slot %s holds %d" % (ids.slot_name(slot), n))
+
+    def test_a_refusal_with_an_unchanged_roster_still_stops(self):
+        """Re-planning from a roster that did not move sends the same step.
+
+        The budget is not the only guard: a slot limit ESPN raises without
+        touching anything is a disagreement re-reading cannot settle, so it
+        must still be reported rather than retried in a circle.
+        """
+        world = self._world()
+
+        class _Stubborn(_CapturingClient):
+            def post(self, url, content=None, headers=None, cookies=None):
+                self.bodies.append(json.loads(content.decode("utf-8")))
+                msg = "Too many players in the G slot (maximum 1)"
+                return _Resp(
+                    {"messages": [msg],
+                     "details": [{"message": msg,
+                                  "type": "TRAN_ROSTER_SLOT_LIMIT_EXCEEDED"}]},
+                    status=409,
+                )
+
+        cfg = EspnConfig(league_id=1, team_id=7, espn_s2="s2", swid="{X}",
+                         season=2027)
+        settings = _settings(lineup_slot_counts=dict(self.CAP))
+        http = _Stubborn()
+        w = EspnWrite(cfg, http, _WorldRead(world, settings),
+                      shadow_mode=False)
+        with self.assertRaises(EspnError):
+            w.set_lineup(dict(self.TARGET), scoring_period=5)
+        self.assertLessEqual(
+            len(http.bodies), 6,
+            "a refusal that changes nothing was retried in a circle")
+
+
 class TestARejectedPacketMayHaveMovedSomebody(unittest.TestCase):
     """A 409 is not proof the roster is as we last read it.
 

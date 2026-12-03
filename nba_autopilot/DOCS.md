@@ -926,6 +926,36 @@ will not take a player on IR, the stepwise path benches him and the slot he came
 out of stands empty -- the target put him on IR, so it asks for nobody there,
 and no alarm is due.
 
+#### A slot limit *during* the retry is the same message again
+
+Re-reading on the way into the stepwise path was not enough. The loop itself
+treated any refusal from ESPN as fatal, and a slot limit is the one refusal it
+must not.
+
+`plan_lineup_steps` orders the moves so that **every step only ever fills a
+slot the roster ESPN just reported shows as empty**. That is the whole
+guarantee of the stepwise path. So a step that overflows a slot cannot mean the
+plan miscounted -- it means the roster moved between the read and the write,
+and an IR ejection is the known way that happens. Clearing two ineligible
+players off IR therefore takes two refusals, not one.
+
+**2026-12-03, Chairman's.** Karl-Anthony Towns and Immanuel Quickley were both
+parked on IR, both improved to `DAY_TO_DAY`, so neither still qualified. The
+plan asked for `Towns IR->C; Quickley IR->BE; Bey SF->BE; George BE->G`. ESPN
+put an ejected man into G -- empty, and the seat the step was filling with
+Keyonte George -- and refused with `Too many players in the G slot (maximum 1)`:
+
+    ESPN refused lineup step 1 (...) after applying 0 move(s).
+    The lineup is part-applied: nothing was written
+
+Nothing was written at all. On a three-game slate, two players who had a game
+that night stayed on the bench while five slots held players who did not.
+
+So a slot limit at a step now re-reads and re-plans, like the 409 on the way
+in. Two conditions bound it: a budget of two such re-plans per write, and the
+roster must actually have changed -- a refusal ESPN raises without touching
+anything is a disagreement re-reading cannot settle, and is still reported.
+
 ### A 200 from ESPN does not mean the lineup changed
 
 This was the cause of the `Too many players in the SG slot (maximum 1)`

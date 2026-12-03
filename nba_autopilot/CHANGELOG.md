@@ -7,6 +7,13 @@ All notable changes to this app are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- A slot-limit refusal *inside* the stepwise lineup retry no longer abandons
+  the write. The step planner only ever fills a slot ESPN just reported empty,
+  so overflowing one means the roster moved under us -- an IR ejection, which
+  takes one refusal per ineligible player. It now re-reads and re-plans, up to
+  twice per write and only when the roster actually changed. On 2026-12-03 in
+  Chairman's the old behaviour wrote nothing at all and left two players with
+  a game on the bench on a three-game slate.
 - The empty-starting-slot alarm no longer fires on a slot the solver
   deliberately left empty. It measured occupancy against the league's slot
   table, which cannot tell a hole ESPN tore from a seat with no worthwhile

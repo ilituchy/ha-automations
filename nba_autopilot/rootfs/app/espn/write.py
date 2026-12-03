@@ -547,6 +547,13 @@ class EspnWrite:
         last: Optional[WriteResult] = None
         live = list(current)
         step = 0
+        # Re-plans spent on a slot-limit refusal mid-sequence. Budgeted apart
+        # from the loop bound below, because such a round neither applies a
+        # move nor abandons one and so would not otherwise terminate. Two is
+        # enough for the case this exists for -- ESPN ejecting players from IR
+        # one transaction at a time -- and small enough that a roster we
+        # genuinely cannot model stops quickly instead of hammering the wire.
+        replans_left = 2
         # One round per move, plus slack. Every round either applies a move or
         # abandons one, so this cannot spin: the bound is only a backstop.
         for _ in range(len(attempted) * 2 + 2):
@@ -590,6 +597,55 @@ class EspnWrite:
             try:
                 last = self._post(body, "LINEUP")
             except EspnError as exc:
+                # A slot-limit refusal *here* says something specific, and it
+                # is not "the plan is wrong". ``plan_lineup_steps`` orders the
+                # moves so that every step only ever fills a slot the roster
+                # ESPN just reported shows as empty, so a step that overflows
+                # one means the roster changed under us between that read and
+                # this write. The known cause is an IR ejection: a player whose
+                # designation no longer qualifies him for IR is moved by ESPN
+                # the next time anything touches the roster, into the first
+                # seat he is eligible for, and it does this *while* processing
+                # the transaction it is about to refuse.
+                #
+                # 2026-12-03, Chairman's. Karl-Anthony Towns and Immanuel
+                # Quickley were both parked on IR and both had improved to
+                # DAY_TO_DAY, so neither still qualified. The plan asked for
+                # ``Towns IR->C; Quickley IR->BE; Bey SF->BE; George BE->G``.
+                # ESPN put an ejected man in G -- which was empty, and which
+                # the step was also filling with Keyonte George -- and refused
+                # with ``Too many players in the G slot (maximum 1)``. Step one
+                # raised, nothing at all was written, and two players with a
+                # game that night stayed on the bench on a three-game slate.
+                #
+                # So re-read and re-plan, which is what the 409 on the way into
+                # this method already does and what this loop does after every
+                # successful step. Giving up was right only while a slot limit
+                # looked like a counting rule we had got wrong; it is not, and
+                # the roster ESPN reports is the answer.
+                if _is_slot_limit_rejection(exc) and replans_left > 0:
+                    fresh = self._readback(team_id, int(period))
+                    moved = (
+                        fresh is not None
+                        and {p.player_id: int(p.current_slot) for p in fresh}
+                        != {p.player_id: int(p.current_slot) for p in live}
+                    )
+                    if moved:
+                        replans_left -= 1
+                        log.warning(
+                            "  step %d: ESPN refused it on a slot limit (%s) "
+                            "and the roster it reports is not the one the step "
+                            "was planned against; re-planning from %s",
+                            step, exc, self._describe_roster_delta(live, fresh),
+                        )
+                        live = fresh
+                        step -= 1
+                        continue
+                    log.warning(
+                        "  step %d: refused on a slot limit and the roster is "
+                        "unchanged, so re-planning would send the same step",
+                        step,
+                    )
                 # Loud and specific. Some of the moves landed, so the lineup is
                 # neither the old one nor the intended one, and the next run
                 # re-reads anyway -- but a human needs to know it is mid-flight.
@@ -685,6 +741,30 @@ class EspnWrite:
         )
 
     # -- small helpers -----------------------------------------------------
+
+    @staticmethod
+    def _describe_roster_delta(
+        before: Sequence[RosterEntry], after: Sequence[RosterEntry],
+    ) -> str:
+        """Who ESPN moved while we were not looking, for the log line.
+
+        Named rather than counted: the whole point of the message is that a
+        human reading it can see *which* player ESPN relocated, because that is
+        the fact the step planner did not have.
+        """
+        was = {p.player_id: int(p.current_slot) for p in before}
+        names = {p.player_id: p.name for p in before}
+        moves = []
+        for p in after:
+            here = int(p.current_slot)
+            there = was.get(p.player_id)
+            if there is None:
+                moves.append("%s arrived in %s" % (p.name, ids.slot_name(here)))
+            elif there != here:
+                moves.append("%s %s->%s" % (
+                    names.get(p.player_id, p.name),
+                    ids.slot_name(there), ids.slot_name(here)))
+        return "; ".join(moves) or "no visible change"
 
     def _team_label(self, team_id: int) -> str:
         return "team %d in league %d" % (int(team_id), int(self.cfg.league_id))
