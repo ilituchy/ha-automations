@@ -650,21 +650,43 @@ class TestTheRosterAddDropSeesIsThePostWriteOne(unittest.TestCase):
         h.projections = {1: projection(1, 60.0), 2: projection(2, 5.0),
                          3: projection(3, 30.0)}
         h.values = dict(h.projections and {1: 60.0, 2: 5.0, 3: 30.0})
-        # The write failed and ESPN still says he is on IR, so the spot really
-        # is open. ``fresh_roster`` above is what ESPN says, which is the only
-        # thing a refused write lets us go on -- see the 2026-11-30 note in
-        # ``_consider_addrops``.
-        stale, _ = h.consider(target={1: START, 2: BENCH, 3: START},
-                              lineup_written=False)
-        self.assertIsNotNone(stale)
-        self.assertIsNone(stale.drop, "an open spot means nothing goes out")
+        # The write failed, so ESPN still has him on IR -- but the plan that
+        # was refused wants him started, and the rebalance after an approved
+        # add applies it. The spot is occupied in waiting either way, so an
+        # add that goes out unpaired is one the approval cannot act on.
+        # 2026-12-03; see ``_either_way_active``.
+        refused, _ = h.consider(target={1: START, 2: BENCH, 3: START},
+                                lineup_written=False)
+        if refused is not None and refused.add is not None:
+            self.assertIsNotNone(
+                refused.drop,
+                "the plan is about to take the last spot, so nothing is free")
 
-        # The write landed, so it is not.
+        # The write landed, so it is plainly taken.
         fresh, _ = h.consider(target={1: START, 2: BENCH, 3: START})
         if fresh is not None:
             self.assertIsNotNone(
                 fresh.drop,
                 "the spot is taken, so any add has to pair with a drop")
+
+    def test_a_spot_the_refused_plan_leaves_on_ir_is_still_open(self):
+        """Pessimism about IR is not pessimism about everything.
+
+        The correction only closes a spot the plan itself wants filled. A man
+        the refused plan leaves on IR is leaving that spot open, and the free
+        pickup it permits is one the run should still offer -- add/drop is
+        planned once a day, so a spot wrongly called full is a day lost.
+        """
+        h = _Harness(read=_Read(pool=[player(90, name="Better", slot=BENCH)],
+                                fresh_roster=self.roster()))
+        h.roster = self.roster()
+        h.projections = {1: projection(1, 60.0), 2: projection(2, 5.0),
+                         3: projection(3, 30.0)}
+        h.values = {1: 60.0, 2: 5.0, 3: 30.0}
+        decision, _ = h.consider(
+            target={1: START, 2: BENCH, 3: ids.IR_SLOT}, lineup_written=False)
+        self.assertIsNotNone(decision)
+        self.assertIsNone(decision.drop, "an open spot means nothing goes out")
 
     def test_a_refused_write_does_not_mean_the_roster_is_untouched(self):
         """2026-11-30, Dynassty.
@@ -735,6 +757,55 @@ class TestTheRosterAddDropSeesIsThePostWriteOne(unittest.TestCase):
         h.values = {1: 60.0, 2: 5.0, 3: 30.0}
         h.consider(target={1: START, 2: BENCH, 3: START})
         self.assertNotIn("roster", h.lg.read.asked)
+
+    # -- the unit, on its own ------------------------------------------
+
+    def _plan(self, target):
+        return main_mod.pipeline.LineupPlan(
+            target=target, moves=(), lam=0.0, utilization=float("inf"),
+            values={}, notes=())
+
+    def test_either_account_having_him_active_takes_the_spot(self):
+        """2026-12-03, Chairman's Fantasy, the Camara half."""
+        cap = ids.active_roster_cap(settings().lineup_slot_counts)
+        out = main_mod._either_way_active(
+            self.roster(), self._plan({1: START, 2: BENCH, 3: START}))
+        self.assertEqual(cap,
+                         ids.active_roster_use(e.current_slot for e in out))
+
+    def test_espn_having_him_active_takes_it_even_when_the_plan_says_ir(self):
+        """2026-11-30, the Edey ejection, seen from the other side.
+
+        A plan that puts a man on IR whom ESPN has already taken off it is a
+        plan ESPN has refused once today. Believing it back would report a
+        spot that is gone -- the original bug, reintroduced by the fix for
+        the opposite one.
+        """
+        ejected = [player(1), player(2, name="Weak"),
+                   player(3, name="Hurt", slot=BENCH)]
+        out = main_mod._either_way_active(
+            ejected, self._plan({1: START, 2: BENCH, 3: ids.IR_SLOT}))
+        self.assertEqual(
+            ids.active_roster_cap(settings().lineup_slot_counts),
+            ids.active_roster_use(e.current_slot for e in out))
+
+    def test_ir_on_both_accounts_leaves_the_spot_open(self):
+        out = main_mod._either_way_active(
+            self.roster(), self._plan({1: START, 2: BENCH, 3: ids.IR_SLOT}))
+        self.assertLess(
+            ids.active_roster_use(e.current_slot for e in out),
+            ids.active_roster_cap(settings().lineup_slot_counts))
+
+    def test_a_player_the_refused_plan_says_nothing_about_keeps_his_slot(self):
+        out = main_mod._either_way_active(self.roster(),
+                                          self._plan({1: START}))
+        self.assertEqual(ids.IR_SLOT, out[2].current_slot)
+
+    def test_it_does_not_mutate_what_espn_just_told_us(self):
+        fresh = self.roster()
+        main_mod._either_way_active(
+            fresh, self._plan({1: START, 2: BENCH, 3: START}))
+        self.assertEqual(ids.IR_SLOT, fresh[2].current_slot)
 
     def test_the_correction_is_on_by_default_so_it_cannot_be_forgotten(self):
         """A caller who omits the flag must not get the 2026-10-28 behaviour

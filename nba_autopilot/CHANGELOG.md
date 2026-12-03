@@ -7,6 +7,17 @@ All notable changes to this app are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- After a refused lineup write, add/drop now counts an active spot as taken
+  when *either* ESPN's fresh read or the refused plan has the man off IR,
+  rather than trusting the read alone. A refusal leaves two accounts of where
+  everybody is and no way to tell which will hold -- and the rebalance that
+  follows an approved add applies the plan immediately, before the next add of
+  the same batch is priced. On 2026-12-03 in Chairman's the morning write was
+  refused, add/drop correctly re-read 11 of 13 active spots with Towns and
+  Quickley on IR, and offered two unpaired pickups; approving the first added
+  Scoot Henderson and its rebalance brought Towns off IR into C, so three
+  seconds later the second approval hit `roster is full (13/13 active spots)`
+  and Toumani Camara was lost for the day.
 - A slot-limit refusal *inside* the stepwise lineup retry no longer abandons
   the write. The step planner only ever fills a slot ESPN just reported empty,
   so overflowing one means the roster moved under us -- an IR ejection, which

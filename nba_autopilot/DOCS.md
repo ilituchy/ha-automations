@@ -882,6 +882,41 @@ three places: **an unpaired add is legal only while the spot it goes into stays
 open, and that premise has to be re-checked wherever it is relied on** -- at
 the proposal, in the retry, and at the tap.
 
+#### Re-reading was half of it: a seat can be occupied in waiting
+
+The fresh read answers "where is everybody now". It does not answer "where
+will everybody be once the lineup catches up", and an unpaired add needs the
+second question answered too.
+
+2026-12-03, Chairman's. The 09:34 write was refused on a slot limit. Add/drop
+re-read the roster, exactly as the section above now requires, and ESPN's own
+count was 11 of 13 -- Towns and Quickley both parked on IR, two genuinely open
+spots at that instant. Two unpaired pickups went out, and the reviewer
+approved both.
+
+At 09:58 the first was tapped. Scoot Henderson was added, and then the
+rebalance that follows every acquisition re-solved the lineup and wrote the
+one that had been refused that morning -- `Karl-Anthony Towns IR->C` among
+five moves, all verified applied. Three seconds later the second tap reached
+the preflight at 13 of 13 and Toumani Camara was lost. The read was not stale;
+the spot was occupied **in waiting**, by a man the plan was about to activate,
+and the plan got its chance a second later.
+
+So after a refusal the rule is: **a spot counts as taken when either account
+has the man off IR** -- ESPN's read or the refused plan's target. That is
+`_either_way_active`, and the two-sided shape is deliberate. Trusting only the
+read loses Camara. Trusting only the plan brings back Edey, because a plan
+that puts a man on IR whom ESPN has already ejected is a plan ESPN refused
+once today. Neither account is the truth after a refusal, so the arithmetic
+takes the worse of the two.
+
+Only IR matters to this. `active_roster_use` counts bench occupancy, so which
+active slot a man sits in does not change the count; whether he sits on IR
+does. And the pessimism is bounded on purpose -- a man the refused plan leaves
+on IR still leaves his spot open, and the free pickup that permits is still
+offered, because add/drop is planned once a day and a spot wrongly called full
+is a day lost.
+
 ### An empty starting slot is not always a hole
 
 The write layer raises when a silently-dropped item leaves a starting slot

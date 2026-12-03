@@ -257,6 +257,52 @@ def _after_lineup(roster: Sequence[Any], plan: Any) -> List[Any]:
     return out
 
 
+def _either_way_active(roster, plan):
+    """The roster read back after a *refused* write, pessimistic about IR.
+
+    A refusal leaves two accounts of where everybody is and no way to tell
+    which one will hold: ESPN's, read back just now, and the plan's, which
+    the next sweep will try again -- and which the rebalance after an
+    approved add applies *immediately*, before the second add of the same
+    batch is priced. Neither is the truth, so this takes the worse of the
+    two. A player counts against the active roster if **either** account has
+    him off IR.
+
+    Only IR matters here. ``ids.active_roster_use`` counts bench occupancy,
+    so which active slot a man sits in does not change the count; whether he
+    sits on IR does.
+
+    2026-12-03, Chairman's Fantasy. The 09:34 lineup write was refused on a
+    slot limit, so add/drop re-read the roster -- correctly, and that part
+    worked -- and found 11 of 13 active spots in use, Towns and Quickley both
+    parked on IR. It offered two pickups with nothing going out. At 09:58 the
+    first approval added Scoot Henderson, and the rebalance that follows an
+    add wrote the very lineup that had been refused that morning, bringing
+    Towns off IR into C. Three seconds later the second approval reached
+    ``_preflight_add_drop`` at 13 of 13 and lost Toumani Camara. Re-reading
+    fixed the stale half of this. It could not fix the half where the spot is
+    occupied in waiting by a man the plan is about to activate.
+
+    A pure function returning a new list, as :func:`_after_lineup` is and for
+    the same reason.
+    """
+    target = getattr(plan, "target", None) or {}
+    out = []
+    for entry in roster:
+        want = target.get(entry.player_id, target.get(int(entry.player_id)))
+        if want is None:
+            out.append(entry)
+            continue
+        want, here = int(want), int(entry.current_slot)
+        # ESPN has him active and the plan wants him on IR: believe ESPN.
+        # This is the 2026-11-30 Edey ejection seen from the other side -- a
+        # plan that puts a man on IR whom ESPN has already taken off it is a
+        # plan ESPN has refused once today.
+        out.append(entry if want == ids.IR_SLOT and here != ids.IR_SLOT
+                   else dataclasses.replace(entry, current_slot=want))
+    return out
+
+
 def _swap_label(decision: Any) -> str:
     """What to call this move in a note, a log line and a notification title.
 
@@ -544,6 +590,12 @@ class Autopilot:
             "slots ESPN just reported empty, so overflowing one means the "
             "roster moved under us and clearing two men off IR takes two "
             "refusals, not one"
+        )
+        log.info(
+            "addrop: after a refused lineup write an active spot now counts "
+            "as taken when either ESPN or the refused plan has the man off "
+            "IR, so a seat held in waiting by a player the plan is about to "
+            "activate is no longer offered as a free pickup"
         )
 
         for lg in self.leagues:
@@ -1094,13 +1146,20 @@ class Autopilot:
             # ESPN is not answering for this team. A day without a pickup is a
             # cost. An irreversible drop priced off a roster nobody can read is
             # not a cost that can be given back.
-            roster = list(fresh)
+            # The fresh read answers "where is everybody now". It does not
+            # answer "where will everybody be once the lineup catches up",
+            # and an unpaired add needs the second question answered too --
+            # see ``_either_way_active`` for the day that cost a pickup.
+            roster = _either_way_active(fresh, plan)
             log.info(
                 "lineup write was refused, so add/drop is planned against a "
                 "fresh roster read rather than the one from the top of the "
-                "run: %d active spot(s) of %d in use",
+                "run, counting a spot as taken when either ESPN or the "
+                "refused plan has the man off IR: %d active spot(s) of %d "
+                "in use (%d by ESPN's own count)",
                 ids.active_roster_use(e.current_slot for e in roster),
                 ids.active_roster_cap(settings.lineup_slot_counts),
+                ids.active_roster_use(e.current_slot for e in fresh),
             )
 
         # -- the healthy man on IR ----------------------------------------
