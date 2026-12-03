@@ -1832,6 +1832,118 @@ class TestSilentlyRefusedItems(unittest.TestCase):
         self.assertNotIn(SG, occupied)
 
 
+class TestAnEmptySlotTheSolverChoseIsNotDamage(unittest.TestCase):
+    """2026-12-02, Chairman's Fantasy, and 2026-11-25 in Dynassty before it.
+
+    The empty-starting-slot alarm measured occupancy against the league's slot
+    table, so it could not tell a hole ESPN had torn from a seat the solver
+    deliberately left empty. On a thin slate the second is ordinary: a slot
+    whose only eligible bodies are a man who is Out and a man with no game
+    scores zero whoever sits in it, and starting one of them spends a game
+    against the weekly cap for nothing.
+
+    Live on 2026-12-02: ``Towns C->IR`` came back 200 and was silently
+    discarded, G stood empty because Immanuel Quickley was Out on IR and
+    Keyonte George had no game, and a correct lineup was reported as a failed
+    write with a traceback and a push.
+
+    The alarm also sits *before* the refused-IR branch, so firing it threw away
+    the one recovery that case has: Towns stayed in a scoring slot he was
+    holding for nothing, when he should have been benched.
+    """
+
+    TOWNS, SHEAD, FILLER = 1, 4, 5
+    #: SG is a real starting slot that nobody on this roster occupies and the
+    #: target never names -- the 2026-12-02 G.
+    CAPS = {PG: 1, SG: 1, UTIL: 1, BE: 3, IR: 1}
+
+    def _writer(self, swallow=()):
+        cfg = EspnConfig(league_id=1, team_id=7, espn_s2="s2", swid="{X}",
+                         season=2027)
+        roster = [
+            _player(self.TOWNS, "Karl-Anthony Towns", PG,
+                    eligible=(PG, UTIL, BE, IR),
+                    injury_status="OUT", ir_eligible=True),
+            _player(self.SHEAD, "Jamal Shead", UTIL, eligible=(UTIL, BE)),
+            _player(self.FILLER, "Brice Sensabaugh", BE, eligible=(BE,)),
+        ]
+        world = _World(roster, self.CAPS, swallow=swallow)
+        http = _WorldClient(world)
+        settings = _settings(lineup_slot_counts=self.CAPS)
+        w = EspnWrite(cfg, http, _WorldRead(world, settings), shadow_mode=False)
+        return w, http, world
+
+    #: Towns to IR; nobody is asked for SG, because nobody could fill it.
+    TARGET = {TOWNS: IR, SHEAD: UTIL, FILLER: BE}
+
+    def test_a_slot_the_target_never_asked_for_raises_no_alarm(self):
+        w, _, _ = self._writer(swallow=((self.TOWNS, IR),))
+        # Before the fix this raised: "ESPN silently dropped 1 lineup item(s)
+        # ... and that has left SG empty."
+        result = w.set_lineup(dict(self.TARGET), scoring_period=23)
+        self.assertTrue(result.ok)
+
+    def test_the_refusal_is_still_reported(self):
+        """Not raising is not the same as not saying anything."""
+        w, _, _ = self._writer(swallow=((self.TOWNS, IR),))
+        result = w.set_lineup(dict(self.TARGET), scoring_period=23)
+        self.assertEqual([self.TOWNS],
+                         [int(i["playerId"]) for i in result.unhonored])
+
+    def test_the_man_espn_would_not_put_on_ir_is_benched(self):
+        """The recovery the false alarm used to pre-empt.
+
+        He is Out, so the solver did not want him on the floor. ESPN will not
+        take him on IR, and the bench is the next-best place that it will.
+        """
+        w, _, world = self._writer(swallow=((self.TOWNS, IR),))
+        w.set_lineup(dict(self.TARGET), scoring_period=23)
+        slots = {p.player_id: p.current_slot for p in world.entries()}
+        self.assertEqual(BE, slots[self.TOWNS],
+                         "Towns was left holding a scoring slot for nothing")
+
+    def test_the_slot_nobody_could_fill_is_left_alone(self):
+        """No warm body is conjured into it to satisfy the slot table."""
+        w, _, world = self._writer(swallow=((self.TOWNS, IR),))
+        w.set_lineup(dict(self.TARGET), scoring_period=23)
+        self.assertNotIn(SG, {p.current_slot for p in world.entries()})
+
+
+class TestWhatTheEmptySlotAlarmMeasuresAgainst(unittest.TestCase):
+    """The three readings of occupancy, decided directly.
+
+    ``_empty_starting_slots`` is the whole of the judgment, so it is worth
+    pinning apart from the write paths that call it.
+    """
+
+    SETTINGS = _settings(lineup_slot_counts={PG: 1, SG: 1, UTIL: 1,
+                                             BE: 3, IR: 1})
+
+    @staticmethod
+    def _empty(after, intent):
+        return EspnWrite._empty_starting_slots(
+            after, TestWhatTheEmptySlotAlarmMeasuresAgainst.SETTINGS, intent)
+
+    def test_a_seat_the_target_asked_for_and_did_not_get_is_damage(self):
+        """The 2026-11-11 hole: somebody was meant to be in SG and is not."""
+        after = [_player(1, "A", BE), _player(2, "B", UTIL)]
+        self.assertEqual([SG], self._empty(after, {1: SG, 2: UTIL}))
+
+    def test_a_seat_the_target_never_asked_for_is_a_choice(self):
+        after = [_player(1, "A", BE), _player(2, "B", UTIL)]
+        self.assertEqual([], self._empty(after, {1: BE, 2: UTIL}))
+
+    def test_a_player_the_target_does_not_name_keeps_his_slot(self):
+        """A partial target must not read as "wanted nowhere"."""
+        after = [_player(1, "A", PG), _player(2, "B", UTIL)]
+        self.assertEqual([], self._empty(after, {2: UTIL}))
+
+    def test_the_league_slot_table_is_still_the_ceiling(self):
+        """A target over-assigning a slot is a different bug, caught earlier."""
+        after = [_player(1, "A", BE), _player(2, "B", BE)]
+        self.assertEqual([PG], self._empty(after, {1: PG, 2: PG}))
+
+
 class _EjectingClient(_CapturingClient):
     """ESPN rejects a packet *and* fixes the roster on its way to rejecting it.
 

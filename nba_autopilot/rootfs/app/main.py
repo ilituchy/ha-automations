@@ -531,6 +531,13 @@ class Autopilot:
             "refuses to run inside a running loop, so the first notification "
             "sent from the approval loop lost the link for every one after it"
         )
+        log.info(
+            "write: the empty-starting-slot alarm now measures against the "
+            "solver's target rather than the league slot table, so a slot left "
+            "empty on purpose -- nobody eligible with a game worth starting -- "
+            "is no longer reported as a failed write, and the refused-IR "
+            "recovery behind it is no longer pre-empted"
+        )
 
         for lg in self.leagues:
             try:

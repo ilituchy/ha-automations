@@ -882,6 +882,46 @@ three places: **an unpaired add is legal only while the spot it goes into stays
 open, and that premise has to be re-checked wherever it is relied on** -- at
 the proposal, in the retry, and at the tap.
 
+### An empty starting slot is not always a hole
+
+The write layer raises when a silently-dropped item leaves a starting slot
+empty, because on 2026-11-11 that cost a whole game night: `George IR->SG` was
+discarded, the `Rollins SG->BE` paired with it was not, and SG scored a
+guaranteed zero while the write reported success.
+
+The alarm measured occupancy against the **league's slot table**, and that
+cannot tell a hole from a choice. A slot the solver deliberately left empty is
+ordinary on a thin slate: if the only eligible bodies are a man who is Out and
+a man whose team is not playing, the slot scores zero whoever sits in it, and
+starting one of them **spends a game against the weekly cap** for nothing.
+
+It cried wolf twice:
+
+- **2026-11-25, Dynassty.** `Jalen Smith F->IR` was refused three times, the
+  fallback benched him, and F stood empty -- because lambda was 30.43 and every
+  F-eligible candidate priced below it.
+- **2026-12-02, Chairman's.** `Towns C->IR` came back `200` and was discarded,
+  and G stood empty -- the only G-eligible men being Immanuel Quickley, Out on
+  IR, and Keyonte George, who had no game.
+
+Both were correct lineups reported as failed writes, with a traceback and a
+push notification. And the noise was the smaller half: the alarm fires *before*
+the refused-IR branch, so it threw away the one recovery that case has. Towns
+stayed in a scoring slot he was holding for nothing, which on a 40-game cap is
+not free.
+
+So the alarm now measures against **the solver's target**: a starting slot is a
+problem when the target asked for somebody there and ESPN did not put him
+there. Specifically not against the stepwise path's `goal`, which looks like
+the better answer and is not -- `goal` is rewritten as refusals arrive
+(`goal[pid] = here`, "leave him where ESPN insists"), so measured against it
+intent can never disagree with the roster and the alarm cannot fire at all.
+
+The target is also right on its own terms for the benching fallback. When ESPN
+will not take a player on IR, the stepwise path benches him and the slot he came
+out of stands empty -- the target put him on IR, so it asks for nobody there,
+and no alarm is due.
+
 ### A 200 from ESPN does not mean the lineup changed
 
 This was the cause of the `Too many players in the SG slot (maximum 1)`

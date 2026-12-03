@@ -444,7 +444,7 @@ class EspnWrite:
             "did not apply %d of %d item(s): %s. The rest stand.",
             len(refused), len(items), self._describe_refusals(refused, current),
         )
-        empty = self._empty_starting_slots(after, settings)
+        empty = self._empty_starting_slots(after, settings, target)
         if empty:
             # Never silent. The whole cost of this class of bug was that it
             # looked like success, and an unfilled starting slot scores zero
@@ -656,7 +656,7 @@ class EspnWrite:
                         goal[pid] = here
             live = after
 
-        empty = self._empty_starting_slots(live, settings)
+        empty = self._empty_starting_slots(live, settings, target)
         if empty:
             # Same alarm as the single-shot path, for the same reason: a hole
             # in the starting lineup scores zero and must not pass as success.
@@ -691,9 +691,11 @@ class EspnWrite:
 
     @staticmethod
     def _empty_starting_slots(
-        after: Sequence[RosterEntry], settings: Any,
+        after: Sequence[RosterEntry],
+        settings: Any,
+        intent: Mapping[PlayerId, SlotId],
     ) -> List[SlotId]:
-        """Starting slots left standing empty, which score a guaranteed zero.
+        """Starting slots the write *meant* to fill and did not.
 
         The reason this is checked at all: on 2026-11-11 a refusal ESPN did not
         report left the SG slot empty on a game night. ``George IR->SG`` was
@@ -701,17 +703,66 @@ class EspnWrite:
         slot the app had just emptied was never refilled -- and the write
         reported success. An empty starting slot is not a suboptimal lineup,
         it is a forfeited one, so it is worth its own alarm.
+
+        **Measured against ``intent``, never against the league's slot table.**
+        A starting slot the solver left empty on purpose is not damage. On a
+        thin slate there may be nobody eligible for it with a game at all, and
+        starting a man who is Out to fill the hole scores the same zero while
+        spending a game against the cap. The slot table cannot tell a hole from
+        a choice, and reading it as the standard cried wolf twice:
+
+        * 2026-11-25, Dynassty. ``Jalen Smith F->IR`` was refused three times,
+          the fallback benched him, and F stood empty -- because lambda was
+          30.43 and every F-eligible candidate priced below it. The lineup was
+          the one the solver wanted.
+        * 2026-12-02, Chairman's. ``Towns C->IR`` came back 200 and was
+          discarded, and G stood empty -- because the only G-eligible men were
+          Immanuel Quickley, Out on IR, and Keyonte George, who had no game.
+          Starting either scores zero.
+
+        Both were correct lineups reported as failed writes, with a traceback
+        and a push notification. Worse than the noise, the alarm fires *before*
+        the refused-IR branch below, so it pre-empted the one recovery that
+        case has: on 2026-12-02 Towns would otherwise have been benched out of
+        a scoring slot he was holding for nothing.
+
+        ``intent`` is the solver's own target, ``{player -> slot}``, in both
+        paths -- and specifically **not** the stepwise path's ``goal``, which
+        looks like the better answer and is not. ``goal`` is rewritten as
+        refusals come in: a move ESPN drops becomes ``goal[pid] = here``,
+        "leave him where ESPN insists". Measured against that, intent can never
+        disagree with the roster, and the alarm cannot fire at all -- the
+        2026-11-11 hole it exists for included.
+
+        The target is also right on its own terms for the benching fallback.
+        When ESPN will not take a player on IR the stepwise path benches him
+        instead, and the starting slot he came out of then stands empty: the
+        target put him on IR, so it asks for nobody there, and no alarm is
+        due. That is the solver's wish honoured as closely as ESPN allows.
+
+        A player ``intent`` does not name keeps the slot ESPN reports, which is
+        the same reading :func:`main._after_lineup` takes of a partial target.
         """
         occupancy: Dict[SlotId, int] = {}
+        wanted: Dict[SlotId, int] = {}
         for p in after:
-            occupancy[int(p.current_slot)] = occupancy.get(int(p.current_slot), 0) + 1
+            here = int(p.current_slot)
+            occupancy[here] = occupancy.get(here, 0) + 1
+            meant = int(intent.get(int(p.player_id), here))
+            wanted[meant] = wanted.get(meant, 0) + 1
         empty = []
         for slot, cap in settings.lineup_slot_counts.items():
             slot, cap = int(slot), int(cap)
             if cap <= 0 or not ids.is_starting_slot(slot):
                 continue
-            if occupancy.get(slot, 0) < cap:
-                empty.extend([slot] * (cap - occupancy.get(slot, 0)))
+            # Capped at what the league actually holds, however the target
+            # reads. A target naming a slot more often than it exists is a
+            # different bug and ``_preflight_lineup`` is where it is caught;
+            # this alarm is only ever about a seat meant to be taken and empty.
+            want = min(wanted.get(slot, 0), cap)
+            have = occupancy.get(slot, 0)
+            if have < want:
+                empty.extend([slot] * (want - have))
         return empty
 
     def _readback(
