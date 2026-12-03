@@ -892,8 +892,10 @@ guaranteed zero while the write reported success.
 The alarm measured occupancy against the **league's slot table**, and that
 cannot tell a hole from a choice. A slot the solver deliberately left empty is
 ordinary on a thin slate: if the only eligible bodies are a man who is Out and
-a man whose team is not playing, the slot scores zero whoever sits in it, and
-starting one of them **spends a game against the weekly cap** for nothing.
+a man whose team is not playing, the slot scores zero whoever sits in it, so
+there is nothing to fill it with and nothing to raise an alarm about. (It costs
+nothing against the weekly cap either way -- `solve/budget.py` prices a start
+at `p_play`, so a man who is Out is a free seat as well as an empty one.)
 
 It cried wolf twice:
 
@@ -905,10 +907,12 @@ It cried wolf twice:
   IR, and Keyonte George, who had no game.
 
 Both were correct lineups reported as failed writes, with a traceback and a
-push notification. And the noise was the smaller half: the alarm fires *before*
-the refused-IR branch, so it threw away the one recovery that case has. Towns
-stayed in a scoring slot he was holding for nothing, which on a 40-game cap is
-not free.
+push notification. The alarm also fires *before* the refused-IR branch, so it
+threw away the one recovery that case has: Towns stayed in a scoring slot
+rather than being benched out of it. That cost nothing on 2026-12-02 -- he was
+Out, and an empty C scores the same zero -- but the recovery is not there for
+that case. It is there for 2026-11-11, where the man ESPN would not move was
+holding a slot the rest of the plan was waiting on.
 
 So the alarm now measures against **the solver's target**: a starting slot is a
 problem when the target asked for somebody there and ESPN did not put him

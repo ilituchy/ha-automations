@@ -14,7 +14,8 @@ All notable changes to this app are documented here. The format follows
   correct lineup as a failed write on 2026-11-25 and again on 2026-12-02, and
   because the check runs before the refused-IR branch it also pre-empted the
   recovery for that case -- a player ESPN would not put on IR stayed in a
-  scoring slot instead of being benched.
+  scoring slot instead of being benched, which matters when he is holding a
+  slot the rest of the plan is waiting on.
 - Notification deep links no longer break when the first notification that
   needs one is sent from the approval loop. `asyncio.run` cannot be called
   from inside a running event loop, and the resolution is lazy and its failure
