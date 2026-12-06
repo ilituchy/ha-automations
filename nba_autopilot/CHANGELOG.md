@@ -6,6 +6,26 @@ All notable changes to this app are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- A healthy player stuck on IR is now always proposed as a move. The planner
+  used to decline when seating him cost more than he was worth -- "he stays
+  parked, and giving him away instead is a call for the owner" -- which was
+  written as though parking him were free. It is not: while he holds an IR
+  slot he no longer qualifies for, ESPN refuses every acquisition the team
+  makes. On 2026-12-06 both leagues hit this in the same run, both declined on
+  those grounds, and both spent the day unable to pick anybody up. Unfreezing
+  is not optional, so the only question is who leaves, and the comparison now
+  decides that rather than deciding whether to act: when the returnee is worth
+  less than the cheapest man we would drop for him he is dropped himself
+  (`REASON_UNBLOCK`, a plain drop flagged as the IR move it is), and otherwise
+  the spot goes to him as before.
+- That comparison no longer reads a spent horizon as worthlessness. `surplus`
+  counts what is left of the matchup period, so on its last day every player
+  whose NBA team has finished reads +0.0 however good he is -- live, Quickley
+  read 40.3 per game and +0.0 against a 15.3-per-game bench man also at +0.0.
+  Ties now break on per-game quality, the same tie-break `_pair_key` uses, so
+  the better player stays.
+
 ### Added
 - A frozen roster now reaches the user instead of stopping at the status page.
   When an ineligible player holds an IR slot and the active roster is full,

@@ -609,6 +609,13 @@ class Autopilot:
             "every add, and if it still refuses every drop the cheapest one "
             "comes back as an approval card carrying its objection"
         )
+        log.info(
+            "addrop: a man stuck on IR is now always proposed as a move, "
+            "never declined for being worth no more than the drop he costs: "
+            "the roster is frozen until he leaves the slot, so the only "
+            "question is who goes, and per-game quality breaks the tie once "
+            "the week's horizon is spent"
+        )
 
         for lg in self.leagues:
             try:
@@ -2491,11 +2498,17 @@ class Autopilot:
                 % (use, cap, "them" if plural else "him")
             )
         else:
+            # Deliberately does not name a cause. The first version asserted
+            # that everybody droppable was on never_drop or locked, which on
+            # 2026-12-06 was simply false -- the planner had declined on
+            # points -- and a notification that explains the problem wrongly
+            # is worse than one that does not explain it at all, because the
+            # reader acts on it. The run notes carry the real reason.
             why = (
-                "There is nobody to propose: every droppable player is on "
-                "never_drop, locked by a started game, or in a scoring slot "
-                "this run set. You will have to make the move in the ESPN "
-                "app."
+                "There is no move to propose -- including dropping %s, who "
+                "is protected or locked. The run notes on the status page "
+                "say why. You will have to make the move in the ESPN app."
+                % ("them" if plural else "him")
             )
         self._notify_problem(
             "%s: roster frozen, no drop to offer" % league.name,

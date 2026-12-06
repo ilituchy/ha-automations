@@ -1094,18 +1094,71 @@ class TestIrActivation(unittest.TestCase):
         self.assertIn("week after this one", plan.rationale)
         self.assertIn("IR eligibility", plan.rationale)
 
-    def test_nobody_is_dropped_for_a_returnee_worth_less(self):
-        """The gate. A spot costs a player, so he has to be worth one.
+    def test_a_returnee_worth_less_is_given_away_instead(self):
+        """Nobody better is dropped for him -- but he does not stay parked.
 
-        And the note names him, because this is the state that persists: he
-        will sit on IR unable to play until the owner either drops him or he is
-        re-injured, and that is a decision only the owner can make.
+        "Parked" was written as the free option and is not one: while he holds
+        an IR slot he no longer qualifies for, ESPN refuses every acquisition
+        the team makes. The points comparison still decides *which* way out is
+        cheaper, and when he is worth less than the man we would drop for him,
+        the cheaper way out is to drop him.
+
+        2026-12-06: both live rosters hit exactly this, both declined on these
+        grounds, and both spent the day unable to pick anybody up.
         """
         plan = self.case(values={1: 40.0, 2: 30.0, 3: 25.0, 4: 20.0, 9: 2.0})
-        self.assertFalse(plan.proposed)
-        joined = " ".join(plan.notes)
-        self.assertIn("Returnee", joined)
-        self.assertIn("stays parked", joined)
+        self.assertTrue(plan.proposed)
+        self.assertEqual("Returnee", plan.drop.name,
+                         "the cheap way out is to give him away")
+        self.assertIsNone(plan.activating, "nobody is being activated")
+        self.assertIsNone(plan.add, "and nobody is being picked up")
+        self.assertEqual(addrop.REASON_UNBLOCK, plan.reason)
+        self.assertNotIn(
+            "Weak", " ".join(n for n in plan.notes if "cheapest" not in n),
+            "no innocent party is dropped for a man worth less than they are")
+        # The card has to lead with the block, not with the points: the points
+        # are a wash and the frozen roster is the whole reason to act.
+        self.assertIn("refuses", plan.rationale)
+        self.assertIn("Rejecting is a real choice", plan.rationale)
+
+    def test_a_spent_horizon_does_not_make_the_best_player_the_drop(self):
+        """2026-12-06, Chairman's, on the last day of the matchup period.
+
+        ``surplus`` counts what is left of the week, so once a player's NBA
+        team has finished he reads +0.0 however good he is. Quickley read
+        40.3 per game and +0.0, and the cheapest droppable man read 18.8 and
+        +0.0 -- a tie on the only number the gate looked at. Breaking that
+        tie by giving away the returnee would drop the better player to keep
+        the worse one. Quality breaks it instead.
+        """
+        plan = self.case(
+            # Days left in the week, but neither the returnee's NBA team nor
+            # the cheapest droppable man's plays on any of them -- so both
+            # read +0.0 surplus however far apart they are as players. The
+            # exact shape of the live roster on the last day of period 7.
+            roster=[
+                player(1, name="Star", team=1),
+                player(2, name="Good", team=1),
+                player(3, name="Fine", team=1),
+                player(4, name="Weak", team=3, slot=ids.BENCH_SLOT),
+                player(9, name="Returnee", team=2, slot=ids.IR_SLOT),
+            ],
+            horizon=[1, 2, 3], schedule={1: {1: 1, 2: 1, 3: 1}},
+            values={1: 40.0, 2: 30.0, 3: 25.0, 4: 6.0, 9: 35.0})
+        self.assertTrue(plan.proposed)
+        self.assertEqual("Weak", plan.drop.name,
+                         "the 6.0-per-game man leaves, not the 35.0 one")
+        self.assertIsNotNone(plan.activating)
+        self.assertEqual("Returnee", plan.activating.name)
+
+    def test_a_returnee_worth_keeping_still_costs_somebody_else(self):
+        """The ordinary case is unchanged: he is worth a spot, so he gets one
+        and the cheapest man goes."""
+        plan = self.case()
+        self.assertTrue(plan.proposed)
+        self.assertEqual("Weak", plan.drop.name)
+        self.assertEqual("Returnee", plan.activating.name)
+        self.assertEqual(addrop.REASON_IR, plan.reason)
 
     def test_a_protected_player_is_still_protected(self):
         """``never_drop`` means what it says, on this decision too.
@@ -1117,9 +1170,19 @@ class TestIrActivation(unittest.TestCase):
         plan = self.case(never_drop=("weak",))
         self.assertTrue(plan.proposed)
         self.assertEqual(plan.drop.name, "Fine")
+        # Everybody holding an active spot is protected, so nobody can be
+        # dropped to seat him -- but he is not protected, and dropping him is
+        # still a way to unfreeze the roster.
         plan = self.case(never_drop=("Weak", "Fine", "Good", "Star"))
-        self.assertFalse(plan.proposed)
+        self.assertTrue(plan.proposed)
+        self.assertEqual("Returnee", plan.drop.name)
+        self.assertEqual(addrop.REASON_UNBLOCK, plan.reason)
         self.assertIn("cannot come off IR", " ".join(plan.notes))
+
+        # And when he is protected too there is genuinely nothing to offer.
+        plan = self.case(
+            never_drop=("Weak", "Fine", "Good", "Star", "Returnee"))
+        self.assertFalse(plan.proposed)
 
     def test_a_man_starting_today_is_not_the_drop(self):
         """His game may already be under way, and a drop cannot be undone."""

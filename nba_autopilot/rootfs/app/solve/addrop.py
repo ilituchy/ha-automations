@@ -1063,7 +1063,28 @@ def plan_ir_activation(
     if blocked:
         notes.append("not droppable: %s" % ", ".join(sorted(blocked)))
 
+    # Dropping the returnee himself is the other way out, and the one this
+    # function used to leave unsaid. It frees no active spot -- which is why
+    # he is filtered out of ``outs`` above -- but freeing an active spot was
+    # never the point. The point is that ESPN refuses every acquisition the
+    # team makes while he holds an IR slot he no longer qualifies for, and
+    # giving him away clears that as surely as seating him does, without
+    # costing anybody else.
+    give_away = next(
+        (c for c in rule.droppable
+         if c.on_ir and int(c.player_id) == int(back.player_id)),
+        None,
+    )
+
     if not outs:
+        if give_away is not None:
+            notes.append(
+                "%s is healthy and cannot come off IR: all %d active spots "
+                "are taken and nobody holding one may be dropped. Dropping "
+                "him is the only move left that unfreezes the roster"
+                % (back.name, rule.roster_cap)
+            )
+            return _unblock_plan(give_away, rule.roster_cap, notes)
         notes.append(
             "%s is healthy and cannot come off IR: all %d active spots are "
             "taken and nobody holding one may be dropped, so he scores for "
@@ -1094,14 +1115,63 @@ def plan_ir_activation(
     # measured on the pessimistic half of that would decline activations that
     # are plainly right.
     if gain <= 0.0:
-        notes.append(
-            "%s is healthy on IR, but the cheapest player we may drop for him "
-            "is %s at %+.1f against his %+.1f, so activating him would cost "
-            "%.1f points this week -- he stays parked, and giving him away "
-            "instead is a call for the owner"
-            % (back.name, out.name, out.surplus, back.surplus, -gain)
-        )
-        return nothing()
+        # "He stays parked" is not the free option it was written as. While he
+        # sits there ESPN refuses every acquisition the team makes, so leaving
+        # it alone costs the whole week's transactions -- and this comparison,
+        # which only asks whether seating him beats keeping the cheapest man
+        # on the bench, cannot see that.
+        #
+        # The comparison is still worth making: it says which of the two ways
+        # out is cheaper. He is worth no more than the man we would drop for
+        # him, so the cheaper move is to give *him* away, and that is what
+        # goes to the user -- a drop proposed the way any add/drop is,
+        # flagged as the IR move it is.
+        #
+        # 2026-12-06, Chairman's and Dynassty in the same run. Quickley and
+        # Edey both came back healthy onto full rosters, both scored +0.0
+        # against a +0.0 cheapest drop, both runs declined on those grounds,
+        # and both teams spent the day unable to pick anybody up.
+        # Which way out is cheaper, and ``surplus`` alone cannot answer it.
+        # Surplus is measured over what is left of this matchup period, so on
+        # its last day everybody without a game reads +0.0 and the comparison
+        # above says nothing at all. Live on 2026-12-06: Quickley read 40.3
+        # per game and +0.0 surplus, because Toronto had already finished for
+        # the week. Dropping him over an 18.8-per-game bench man on that
+        # evidence would have been the right arithmetic answering the wrong
+        # question.
+        #
+        # So fall through to per-game quality, which is what ``_pair_key``
+        # breaks a tie on elsewhere and the only reading that survives an
+        # exhausted horizon. Unfreezing is not optional; the only question is
+        # which of the two leaves, and the better player stays.
+        if (back.surplus, back.per_game) > (out.surplus, out.per_game):
+            notes.append(
+                "%s is healthy on IR and seating him is worth %.1f points "
+                "this week against dropping %s -- a wash, with the horizon "
+                "nearly spent. He is the better player at %.1f per game "
+                "against %.1f, so the spot goes to him and %s is the one who "
+                "leaves; the roster has to be unfrozen either way"
+                % (back.name, -gain, out.name, back.per_game, out.per_game,
+                   out.name)
+            )
+        else:
+            notes.append(
+                "%s is healthy on IR and the cheapest player we may drop for "
+                "him is %s at %+.1f/%.1f per game against his %+.1f/%.1f, so "
+                "seating him would cost %.1f points this week and a better "
+                "player besides. Dropping him instead clears the IR "
+                "violation at no cost to anybody else"
+                % (back.name, out.name, out.surplus, out.per_game,
+                   back.surplus, back.per_game, -gain)
+            )
+            if give_away is not None:
+                return _unblock_plan(give_away, rule.roster_cap, notes)
+            notes.append(
+                "%s cannot be dropped either (never_drop, or locked by a "
+                "started game), so there is no move left here -- the roster "
+                "stays frozen until that changes" % back.name
+            )
+            return nothing()
 
     return AddDropPlan(
         drop=out,
@@ -1110,6 +1180,51 @@ def plan_ir_activation(
         reason=REASON_IR,
         rationale=_ir_rationale(back, out, gain, lam, prices, matchup,
                                 rule.roster_cap),
+        notes=tuple(notes),
+    )
+
+
+def _unblock_plan(
+    give_away: Candidate,
+    roster_cap: int,
+    notes: Sequence[str],
+) -> AddDropPlan:
+    """Drop the stranded man himself: the cheap way out of a frozen roster.
+
+    Offered whenever seating him would cost more than he is worth, or when
+    nobody holding an active spot may be dropped for him. Either way the
+    roster is frozen until he leaves an IR slot he no longer qualifies for,
+    and he is the one player whose departure costs the team nothing it wanted
+    to keep.
+
+    :data:`REASON_UNBLOCK` rather than :data:`REASON_IR` because nobody is
+    being activated: the plan has a drop and nothing else, and the card has to
+    say so or it reads as an activation with the returnee's name missing.
+    """
+    return AddDropPlan(
+        drop=give_away,
+        activating=None,
+        gain=0.0,
+        reason=REASON_UNBLOCK,
+        rationale=(
+            "Drop %s to unfreeze the roster.\n\n"
+            "ESPN has taken away his IR eligibility while he is healthy, so "
+            "he is holding an IR slot he cannot score from -- and while he "
+            "holds it ESPN refuses *every* pickup this team attempts "
+            "(TRAN_ROSTER_ADD_IR_VIOLATION, \"No adds allowed until "
+            "ineligible player in IL/IR slot is moved\"). All %d active "
+            "spot(s) are taken, so the only alternative is dropping somebody "
+            "else to seat him, and he is not worth more than the cheapest "
+            "man that would cost.\n\n"
+            "He is worth %+.1f points over the rest of the week (%.1f/game, "
+            "%d game(s) left x %.0f%% to play), so this gives up close to "
+            "nothing and restores the team's ability to transact.\n\n"
+            "Rejecting is a real choice: lineups keep being set either way, "
+            "and the only thing that stays blocked is pickups."
+            % (give_away.name, roster_cap, give_away.surplus,
+               give_away.per_game, give_away.games,
+               max(give_away.p_play, 0.0) * 100.0)
+        ),
         notes=tuple(notes),
     )
 

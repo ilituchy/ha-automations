@@ -967,6 +967,36 @@ ESPN has itself pinned to IR with a queued activation reads `ir_eligible`
 false while sitting there perfectly legally, and refusing that team's pickups
 over him would be the check inventing a block ESPN does not apply.
 
+#### "He stays parked" was never the free option
+
+`plan_ir_activation` used to answer one question: is the returnee worth more
+than the cheapest man we would drop to seat him? When the answer was no it
+declined, with a note saying he stays parked and that giving him away is a
+call for the owner.
+
+Both halves of that are wrong. Parking him is not free -- ESPN refuses every
+acquisition the team makes while he holds the slot -- and "a call for the
+owner" was never put to the owner, it went into the run notes.
+
+So the comparison no longer decides *whether* to act. Unfreezing the roster is
+not optional; the comparison decides only **who leaves**:
+
+* returnee worth more than the cheapest drop → seat him, as before
+  (`REASON_IR`);
+* returnee worth less → drop *him*, a plain drop flagged as the IR move it is
+  (`REASON_UNBLOCK`), costing the team nothing it wanted to keep;
+* nobody droppable at all, him included → nothing to offer, and the user is
+  told directly.
+
+**A spent horizon is not worthlessness.** `surplus` is measured over what is
+left of the matchup period, so on its last day every player whose NBA team has
+finished reads +0.0 however good he is. On 2026-12-06 Quickley read 40.3 per
+game and +0.0 because Toronto was done for the week, and the cheapest
+droppable man read 15.3 and +0.0 -- a tie on the only number the gate looked
+at, and breaking it in the returnee's disfavour would have given away the
+better player to keep the worse one. Ties break on per-game quality, the same
+tie-break `_pair_key` uses on a swap's drop side.
+
 #### A veto is not a decision when the roster cannot transact
 
 The reviewer refused all three candidates on 2026-12-06, and each refusal was
