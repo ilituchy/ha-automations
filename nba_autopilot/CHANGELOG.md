@@ -7,6 +7,21 @@ All notable changes to this app are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- A recovered player still sitting on IR no longer costs the run its pickups
+  silently. ESPN gates *every* acquisition behind it --
+  `TRAN_ROSTER_ADD_IR_VIOLATION`, "No adds allowed until ineligible player in
+  IL/IR slot is moved" -- which is a separate and earlier check than the
+  active-slot arithmetic. On 2026-12-06 in Chairman's, Immanuel Quickley came
+  back ACTIVE onto a roster with all 13 active spots taken, so the lineup
+  layer could not seat him and reported him stranded; the reviewer then
+  blocked every man cheap enough to drop for him, and the run went on to offer
+  an ordinary swap regardless. The approval came back as a raw 409 traceback.
+  Add/drop now stops before the pool read while such a player is on IR and
+  says what unblocks the roster, and the preflight refuses an add by naming
+  him. Bare drops and IR activations are untouched -- neither is an add, and
+  they are how the block is cleared. The predicate reads the player's status
+  rather than `ir_eligible`, which is also false for a player ESPN has itself
+  pinned to IR with a queued activation.
 - After a refused lineup write, add/drop now counts an active spot as taken
   when *either* ESPN's fresh read or the refused plan has the man off IR,
   rather than trusting the read alone. A refusal leaves two accounts of where

@@ -1238,6 +1238,42 @@ class EspnWrite:
         if add is not None:
             if add in by_id:
                 raise PreflightError("player %d is already on our roster" % add)
+            # ESPN refuses *every* acquisition while a man it has itself
+            # declared IR-ineligible is still sitting on IR. Not the slot
+            # arithmetic below -- a separate, earlier gate, with its own error
+            # type:
+            #
+            #   ADD_DROP (409): No adds allowed until ineligible player in
+            #   IL/IR slot is moved.  type=TRAN_ROSTER_ADD_IR_VIOLATION
+            #
+            # 2026-12-06, Chairman's. Immanuel Quickley had recovered --
+            # ESPN's own status said ACTIVE, ir_eligible False -- and all 13
+            # active spots were taken, so the lineup layer could not seat him
+            # and reported him stranded. Add/drop offered an ordinary swap
+            # anyway, the reviewer approved it, and the tap came back as a raw
+            # 409 traceback with nothing the reader could act on.
+            #
+            # No add is legal in this state, including one paired with
+            # dropping the stranded man himself: that frees an IR slot, not an
+            # active one, so the roster-cap check below refuses it too. The
+            # only ways out are to seat him (which needs a drop first) or to
+            # drop him.
+            blocked = [
+                p for p in current
+                if ids.blocks_adds(p.current_slot, p.injury_status)
+            ]
+            if blocked:
+                raise PreflightError(
+                    "ESPN blocks every add while %s %s on IR without being "
+                    "IR-eligible; somebody has to be dropped to seat %s, or "
+                    "%s has to be dropped, before any pickup can go through"
+                    % (
+                        ", ".join(p.name for p in blocked),
+                        "sits" if len(blocked) == 1 else "sit",
+                        "him" if len(blocked) == 1 else "them",
+                        "he" if len(blocked) == 1 else "they",
+                    )
+                )
             # An add without a paired drop requires a genuinely open spot. The
             # original requirement is explicit that pickups never happen
             # without a paired drop, so a full roster plus no drop is a bug

@@ -284,14 +284,21 @@ def settings(**kw) -> LeagueSettings:
     return LeagueSettings(**base)
 
 
-def player(pid, *, name=None, slot=START, team=1, acq="FREEAGENT") -> RosterEntry:
+def player(pid, *, name=None, slot=START, team=1, acq="FREEAGENT",
+           injury_status=None) -> RosterEntry:
+    # An IR occupant defaults to OUT, because that is the only status
+    # ESPN accepts in an IR slot -- anything else there is the roster
+    # violation of 2026-12-06, which blocks every add on the team and
+    # is a different thing from the slot arithmetic most of these
+    # fixtures are about. See ``ids.blocks_adds``.
     return RosterEntry(
         player_id=pid,
         name=name or "P%d" % pid,
         current_slot=slot,
         eligible_slots=frozenset((START, BENCH)),
         pro_team_id=team,
-        injury_status="ACTIVE",
+        injury_status=injury_status or (
+            "OUT" if int(slot) == ids.IR_SLOT else "ACTIVE"),
         lineup_locked=False,
         acquisition_status=acq,
     )
@@ -818,6 +825,67 @@ class TestTheRosterAddDropSeesIsThePostWriteOne(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # asking, and not asking
 # ---------------------------------------------------------------------------
+
+
+class TestTheAddGateEspnAppliesForAHealthyManOnIr(unittest.TestCase):
+    """2026-12-06, Chairman's -- the planning half.
+
+    ESPN refuses every acquisition while a recovered player still sits on IR
+    (``TRAN_ROSTER_ADD_IR_VIOLATION``). So a run in that state must not read
+    the pool, pay for a review and send a pickup card: there is nothing a tap
+    on it could do. The lineup write and the IR activation are a different
+    matter -- neither is an add -- and both have to keep working, since the
+    activation is what clears the block.
+    """
+
+    def roster(self):
+        # Recovered, still on IR, every active spot taken.
+        return [player(1), player(2, name="Weak"),
+                player(3, name="Recovered", slot=ids.IR_SLOT,
+                       injury_status="ACTIVE")]
+
+    def _harness(self):
+        h = _Harness(read=_Read(pool=[player(90, name="Better", slot=BENCH)],
+                                fresh_roster=self.roster()))
+        h.roster = self.roster()
+        h.projections = {1: projection(1, 60.0), 2: projection(2, 5.0),
+                         3: projection(3, 30.0)}
+        h.values = {1: 60.0, 2: 5.0, 3: 30.0}
+        return h
+
+    def test_no_pickup_is_offered_while_he_is_there(self):
+        h = self._harness()
+        decisions, notes = h.consider_all(
+            target={1: START, 2: BENCH, 3: ids.IR_SLOT})
+        self.assertEqual(
+            [], [d for d in decisions if getattr(d, "add", None) is not None],
+            "ESPN would refuse any of these at the tap")
+        self.assertTrue(
+            any("IR-eligible" in n for n in notes),
+            "the run has to say why it offered nothing: %s" % notes)
+
+    def test_it_does_not_spend_a_pool_read_on_a_doomed_run(self):
+        """The pool read and the projections behind it are the expensive part,
+        and nothing they produce can be acted on here."""
+        h = self._harness()
+        h.consider_all(target={1: START, 2: BENCH, 3: ids.IR_SLOT})
+        self.assertNotIn("free_agents", h.lg.read.asked)
+
+    def test_an_out_man_on_ir_does_not_trip_it(self):
+        """The ordinary parked case. Blocking pickups on every IR occupant
+        would cost a day's add/drop on most rosters most weeks."""
+        parked = [player(1), player(2, name="Weak"),
+                  player(3, name="Hurt", slot=ids.IR_SLOT)]
+        h = _Harness(read=_Read(pool=[player(90, name="Better", slot=BENCH)],
+                                fresh_roster=parked))
+        h.roster = parked
+        h.projections = {1: projection(1, 60.0), 2: projection(2, 5.0),
+                         3: projection(3, 30.0)}
+        h.values = {1: 60.0, 2: 5.0, 3: 30.0}
+        decisions, notes = h.consider_all(
+            target={1: START, 2: BENCH, 3: ids.IR_SLOT})
+        self.assertFalse(any("IR-eligible" in n for n in notes), notes)
+        self.assertIn("free_agents", h.lg.read.asked)
 
 
 class TestOffering(unittest.TestCase):

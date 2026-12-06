@@ -917,6 +917,56 @@ on IR still leaves his spot open, and the free pickup that permits is still
 offered, because add/drop is planned once a day and a spot wrongly called full
 is a day lost.
 
+### One recovered man on IR freezes the whole transaction wire
+
+ESPN has a gate in front of acquisitions that has nothing to do with slot
+counts, and it is absolute:
+
+    ADD_DROP (409): No adds allowed until ineligible player in IL/IR slot
+    is moved.    type=TRAN_ROSTER_ADD_IR_VIOLATION
+
+An IR slot accepts exactly one designation: **Out**. The moment ESPN moves a
+player off that -- to Active, Day-To-Day, anything -- while he is still
+sitting on IR, the team cannot acquire anybody at all until he is moved.
+
+2026-12-06, Chairman's. Immanuel Quickley recovered (ESPN's own status read
+`ACTIVE`) while parked on IR, and all 13 active spots were taken. The lineup
+layer did the right thing: it cannot seat him without a drop, and dropping is
+not its job, so it reported him `ir_stranded`. Add/drop did half the right
+thing: it tried to activate him, and the reviewer blocked every man cheap
+enough to drop for him. Then it carried on and offered an ordinary swap, the
+reviewer approved that, and the tap came back as a 409 traceback.
+
+The shape of the mistake is worth naming, because it is not the slot
+arithmetic this file spends so long on. The roster was not full in the way
+`active_roster_use` measures -- the swap was paired, it vacated an active
+spot, the count came out fine. A reader given "roster is full" would have gone
+looking in the wrong place. **This is a second, independent precondition on
+every add**, so it gets its own refusal with its own wording.
+
+Both layers now know it:
+
+* `_consider_addrops` stops before the pool read while such a player is on IR
+  and says what unblocks the roster. There is no point reading free agents,
+  projecting them and paying for a review to produce a card that cannot be
+  tapped.
+* `_preflight_add_drop` refuses an add and names him, so a proposal approved
+  before the block appeared fails with a sentence instead of a stack trace.
+
+Three things stay deliberately unblocked, because they are the way out:
+
+* a **bare drop** -- ESPN gates adds, not drops;
+* an **IR activation**, which carries a drop and no add;
+* the **lineup write**, which seats him by itself the moment there is room.
+
+The predicate is `ids.blocks_adds`, and it reads the player's *injury status*
+rather than `RosterEntry.ir_eligible`. That field is false for three different
+reasons -- not Out, IR missing from his eligible slots, or an entry injury of
+`FUTURE_TO_IR`/`FUTURE_FROM_IR` -- and only the first is a violation. A player
+ESPN has itself pinned to IR with a queued activation reads `ir_eligible`
+false while sitting there perfectly legally, and refusing that team's pickups
+over him would be the check inventing a block ESPN does not apply.
+
 ### An empty starting slot is not always a hole
 
 The write layer raises when a silently-dropped item leaves a starting slot

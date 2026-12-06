@@ -479,6 +479,73 @@ class TestUnpairedAddNeedsAnActiveSpot(unittest.TestCase):
         self.assertEqual([i["type"] for i in http.last["items"]], ["ADD"])
 
 
+class TestAHealthyManOnIrBlocksEveryAdd(unittest.TestCase):
+    """2026-12-06, Chairman's.
+
+    Immanuel Quickley recovered -- ESPN's own status said ACTIVE -- while
+    still parked on IR, and all 13 active spots were taken, so the lineup
+    layer could not seat him. ESPN then refused *every* acquisition::
+
+        ADD_DROP (409): No adds allowed until ineligible player in IL/IR
+        slot is moved.   type=TRAN_ROSTER_ADD_IR_VIOLATION
+
+    This is a separate, earlier gate than the slot arithmetic above, so it
+    needs its own refusal: the roster was not full in the way that check
+    measures, and the reader of "roster is full" would have gone looking for
+    the wrong thing.
+    """
+
+    BLOCKED = ROSTER + [
+        _player(4, "Bench Two", BE),
+        _player(6, "Recovered", IR, injury_status="ACTIVE"),
+    ]
+
+    def test_an_add_is_refused_while_he_sits_there(self):
+        w, _http = _writer(roster=self.BLOCKED)
+        with self.assertRaises(PreflightError) as caught:
+            w.add_drop(add=50, drop=3, waiver=False)
+        self.assertIn("Recovered", str(caught.exception))
+        self.assertIn("IR-eligible", str(caught.exception))
+
+    def test_dropping_him_is_not_a_way_to_sneak_the_add_through(self):
+        """It frees an IR slot, not an active one, so it is refused twice
+        over. Either message is true; what matters is that no add goes."""
+        w, _http = _writer(roster=self.BLOCKED)
+        with self.assertRaises(PreflightError):
+            w.add_drop(add=50, drop=6, waiver=False)
+
+    def test_a_bare_drop_still_goes_through(self):
+        """ESPN gates *adds*. Dropping somebody is how the block is cleared,
+        so refusing that too would leave no way out."""
+        w, http = _writer(roster=self.BLOCKED)
+        w.add_drop(drop=3, waiver=False)
+        self.assertEqual([i["type"] for i in http.last["items"]], ["DROP"])
+
+    def test_an_out_man_on_ir_blocks_nothing(self):
+        """The ordinary parked-on-IR case, which must stay unaffected."""
+        w, http = _writer(roster=ROSTER + [
+            _player(4, "Bench Two", BE),
+            _player(6, "Hurt Guy", IR, injury_status="OUT"),
+        ])
+        w.add_drop(add=50, waiver=False)
+        self.assertEqual([i["type"] for i in http.last["items"]], ["ADD"])
+
+    def test_a_pinned_activation_is_not_a_violation(self):
+        """``FUTURE_FROM_IR`` makes ``ir_eligible`` false while ESPN itself
+        holds him on IR with his activation queued. Gating on ``ir_eligible``
+        would refuse this team's pickups over a block ESPN does not apply --
+        which is why the predicate reads the status instead."""
+        pinned = _player(6, "Queued", IR, injury_status="OUT")
+        pinned = dataclasses.replace(pinned, ir_eligible=False,
+                                     lineup_locked=True)
+        self.assertFalse(ids.blocks_adds(pinned.current_slot,
+                                         pinned.injury_status))
+        w, http = _writer(roster=ROSTER + [
+            _player(4, "Bench Two", BE), pinned])
+        w.add_drop(add=50, waiver=False)
+        self.assertEqual([i["type"] for i in http.last["items"]], ["ADD"])
+
+
 class TestAcquisitionMode(unittest.TestCase):
     def test_instant_add_of_a_waivers_player_is_blocked_locally(self):
         """ESPN would reject this; we say so before spending the request."""

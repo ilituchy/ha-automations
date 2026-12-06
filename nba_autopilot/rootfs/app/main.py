@@ -597,6 +597,12 @@ class Autopilot:
             "IR, so a seat held in waiting by a player the plan is about to "
             "activate is no longer offered as a free pickup"
         )
+        log.info(
+            "addrop: a recovered player still sitting on IR blocks every add "
+            "at ESPN (TRAN_ROSTER_ADD_IR_VIOLATION), so the run no longer "
+            "reads the pool or offers a pickup while one is there, and the "
+            "preflight names him instead of letting the tap return a 409"
+        )
 
         for lg in self.leagues:
             try:
@@ -1248,6 +1254,50 @@ class Autopilot:
                     "reviewer blocked every man cheap enough to drop for him"
                     % MAX_IR_REVIEWS
                 )
+
+        # -- ESPN's add gate ----------------------------------------------
+        #
+        # While a man ESPN has declared IR-ineligible is still on IR, ESPN
+        # refuses *every* acquisition: TRAN_ROSTER_ADD_IR_VIOLATION, "No adds
+        # allowed until ineligible player in IL/IR slot is moved". So there is
+        # no point reading the pool, projecting it, paying for a review and
+        # sending a card: nothing with an add in it can be executed until the
+        # IR slot is cleared, and clearing it is the decision above.
+        #
+        # Measured against the roster add/drop is holding, which the IR
+        # decision has already updated -- so an activation that was proposed
+        # or written clears the gate here as it does at ESPN. If none was, he
+        # is still on IR and the swaps below are all doomed.
+        #
+        # 2026-12-06, Chairman's. Quickley came back healthy onto a full
+        # roster, the reviewer blocked every man cheap enough to drop for him,
+        # and the run went on to offer a swap regardless. The approval came
+        # back as a 409 the reader could do nothing with. The lineup write and
+        # the IR activation are unaffected; only the pickups are.
+        ir_blocked = [
+            e for e in roster
+            if ids.blocks_adds(e.current_slot, e.injury_status)
+        ]
+        if ir_blocked:
+            notes.append(
+                "add/drop not considered: ESPN refuses every pickup while %s "
+                "%s on IR without being IR-eligible. Dropping somebody to "
+                "seat %s -- or dropping %s -- is what unblocks the roster; "
+                "until then a pickup card would be one the approval cannot "
+                "act on"
+                % (
+                    ", ".join(e.name for e in ir_blocked),
+                    "sits" if len(ir_blocked) == 1 else "sit",
+                    "him" if len(ir_blocked) == 1 else "them",
+                    "him" if len(ir_blocked) == 1 else "them",
+                )
+            )
+            log.warning(
+                "add/drop skipped: %d player(s) on IR without IR eligibility "
+                "(%s); ESPN blocks every add until that is cleared",
+                len(ir_blocked), ", ".join(e.name for e in ir_blocked),
+            )
+            return ir_accepted, notes, ir_declined
 
         try:
             pool = lg.read.free_agents()

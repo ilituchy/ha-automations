@@ -372,6 +372,37 @@ def effective_slot_capacity(
     return out
 
 
+#: The only designation ESPN accepts for an IR occupant. Anything else in an
+#: IR slot is a roster violation, not a parked player.
+IR_QUALIFYING_STATUS = "OUT"
+
+
+def blocks_adds(slot: SlotId, injury_status: Optional[str]) -> bool:
+    """Is this player an IR occupant who no longer qualifies for the slot?
+
+    One such player stops the whole team from acquiring anybody::
+
+        ADD_DROP (409): No adds allowed until ineligible player in IL/IR
+        slot is moved.   type=TRAN_ROSTER_ADD_IR_VIOLATION
+
+    Observed 2026-12-06 in Chairman's, where Immanuel Quickley recovered onto
+    a full roster: ESPN said ACTIVE, he was still on IR, and every pickup the
+    run proposed came back as that 409.
+
+    Deliberately **not** ``RosterEntry.ir_eligible``, which is false for three
+    different reasons -- not OUT, IR not among his eligible slots, or an entry
+    injury of ``FUTURE_TO_IR``/``FUTURE_FROM_IR`` -- and only the first is a
+    violation. A player ESPN has itself pinned to IR with a queued activation
+    (``FUTURE_FROM_IR``) reads ``ir_eligible`` false while sitting there
+    perfectly legally, and refusing the team's pickups over him would be this
+    check inventing a block ESPN does not apply.
+    """
+    return (
+        int(slot) == IR_SLOT
+        and str(injury_status or "").upper() != IR_QUALIFYING_STATUS
+    )
+
+
 def active_roster_use(slots: Iterable[SlotId]) -> int:
     """How many of those slots are taken, given each player's current slot.
 
