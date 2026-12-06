@@ -967,6 +967,44 @@ ESPN has itself pinned to IR with a queued activation reads `ir_eligible`
 false while sitting there perfectly legally, and refusing that team's pickups
 over him would be the check inventing a block ESPN does not apply.
 
+#### A veto is not a decision when the roster cannot transact
+
+The reviewer refused all three candidates on 2026-12-06, and each refusal was
+defensible: a 44%-owned asset in a career year is not worth losing for one
+returnee's minutes. The trouble is that nobody had asked it that question.
+What was actually at stake was every transaction the team would make for the
+rest of the week, and the prompt did not say so.
+
+Two things follow, and the app now does both.
+
+**Tell the reviewer the stakes.** The IR-activation prompt already explained
+that the returnee holds a slot he cannot score from. It now also says that
+ESPN refuses every acquisition while he sits there, and that the drop should
+be weighed against the week's transactions rather than against the points on
+the line below.
+
+**Then escalate, because a veto is not a plan.** If the reviewer still refuses
+every candidate, the cheapest refused drop is re-offered to the user as a
+question -- reason `REASON_UNBLOCK`, titled "ROSTER FROZEN -- drop to
+unblock?" -- carrying the reviewer's objection verbatim. The user is the only
+party here who can weigh a mediocre drop against a team that cannot pick
+anybody up, and before this change nobody asked him: the condition was
+recorded in the run notes, which is to say on a page nobody was looking at,
+and the next thing that happened was a 409 on a pickup he had approved two
+days later.
+
+Such a card never auto-executes, however `autonomy_add_drop` is set. Autonomy
+decides who approves a move the reviewer *passed*; it cannot promote one the
+reviewer vetoed, or the escalation would be the app overruling its own safety
+check and calling it a question.
+
+When there is no candidate at all -- every droppable man on `never_drop`,
+locked by a started game, or in a slot this run just filled -- there is
+nothing to approve, so the user gets a plain notification instead. It
+distinguishes two cases that want opposite responses: a roster with room, from
+which the next lineup write seats him unaided and the user should do nothing,
+and a full one, which needs a move in ESPN's own app.
+
 ### An empty starting slot is not always a hole
 
 The write layer raises when a silently-dropped item leaves a starting slot

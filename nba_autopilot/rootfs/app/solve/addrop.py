@@ -182,6 +182,15 @@ REASON_OPEN = "open-spot"
 #: day's lineup, not a few points of foregone gain.
 REASON_IR = "ir-activation"
 
+#: The same activation, after the reviewer refused every drop that would pay
+#: for it and the roster is still frozen. Not a verdict the app acts on: it is
+#: the question handed to the user, because the reviewer is judging one drop on
+#: its merits and nobody has asked it to weigh a mediocre drop against a team
+#: that cannot transact. A plan carrying this reason is always offered for
+#: approval, never auto-executed, however the autonomy flags are set -- see
+#: ``Autopilot._offer_addrop``.
+REASON_UNBLOCK = "ir-unblock"
+
 
 @dataclass(frozen=True)
 class Candidate:

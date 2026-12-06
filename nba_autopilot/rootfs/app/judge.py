@@ -407,6 +407,21 @@ def build_prompt(
                 "below is what lets him play at all. No acquisition is spent: "
                 "nobody is being picked up."
             )
+            # Without this the reviewer weighs the drop against one player's
+            # minutes and reasonably decides it is not worth it. That is the
+            # wrong question. On 2026-12-06 in Chairman's it blocked every
+            # candidate on exactly those grounds, and the team then spent the
+            # day unable to transact at all.
+            lines.append(
+                "This is not only about his own minutes. ESPN refuses EVERY "
+                "acquisition this team attempts while an ineligible player "
+                "sits in an IR slot -- error TRAN_ROSTER_ADD_IR_VIOLATION, "
+                "\"No adds allowed until ineligible player in IL/IR slot is "
+                "moved\". So until this drop happens, no pickup of any kind "
+                "can go through, including better ones than this. Weigh the "
+                "player going out against the whole week's transactions, not "
+                "against the points in the line below."
+            )
     lines.append("")
     if plan.drop is None:
         lines.append(

@@ -32,6 +32,7 @@ sys.path.insert(
 
 import main as main_mod  # noqa: E402
 import pipeline  # noqa: E402
+from solve import addrop as addrop_mod  # noqa: E402
 from solve import projections as projections_mod  # noqa: E402
 from espn import ids  # noqa: E402
 from ha import bridge as bridge_mod  # noqa: E402
@@ -886,6 +887,132 @@ class TestTheAddGateEspnAppliesForAHealthyManOnIr(unittest.TestCase):
             target={1: START, 2: BENCH, 3: ids.IR_SLOT})
         self.assertFalse(any("IR-eligible" in n for n in notes), notes)
         self.assertIn("free_agents", h.lg.read.asked)
+
+
+class TestAFrozenRosterReachesTheUser(unittest.TestCase):
+    """2026-12-06, Chairman's -- the half that cost two days.
+
+    A recovered player in an IR slot freezes every acquisition the team makes.
+    It does not clear itself. The run had already decided not to act on its
+    own -- the reviewer refused every drop that would pay for the activation
+    -- and then said so on the status page and went quiet. The user found out
+    when a pickup he had approved came back as a 409.
+
+    So the condition has to reach him, with the cheapest way out attached
+    where there is one, and the reviewer's objection attached to that so the
+    answer is informed.
+    """
+
+    @staticmethod
+    def _cand(pid, name, **kw):
+        return addrop_mod.Candidate(
+            player_id=pid, name=name, per_game=kw.get("per_game", 20.0),
+            surplus=kw.get("surplus", 0.0), games=kw.get("games", 1),
+            p_play=kw.get("p_play", 0.9), on_ir=kw.get("on_ir", False),
+        )
+
+    def _declined(self, *, drop=True, why="not worth it"):
+        plan = addrop_mod.AddDropPlan(
+            drop=self._cand(2, "Weak") if drop else None,
+            activating=self._cand(3, "Recovered", on_ir=True),
+            gain=12.0,
+            reason=addrop_mod.REASON_IR,
+            rationale="drop Weak to activate Recovered",
+        )
+        return [(plan, why, False)]
+
+    def test_the_cheapest_refused_drop_comes_back_as_a_question(self):
+        h = _Harness()
+        got = h.app._unblock_proposal(
+            [player(3, name="Recovered", slot=ids.IR_SLOT,
+                    injury_status="ACTIVE")],
+            self._declined(why="Weak is a 44%-owned asset"),
+            cap=13, use=13, league=h.lg,
+        )
+        self.assertIsNotNone(got)
+        self.assertEqual(addrop_mod.REASON_UNBLOCK, got.reason)
+        self.assertEqual("Weak", got.drop.name)
+        # The three things the user needs: what is wrong, what it costs, and
+        # what the reviewer thought of the price.
+        self.assertIn("refusing", got.rationale)
+        self.assertIn("Recovered", got.rationale)
+        self.assertIn("44%-owned", got.rationale)
+        self.assertIn("Lineups are not affected", got.rationale)
+
+    def test_with_no_candidate_at_all_he_is_told_directly(self):
+        """Every droppable man on never_drop or locked. Nothing to approve, so
+        a card would be a dead end -- the move has to happen in ESPN."""
+        h = _Harness()
+        got = h.app._unblock_proposal(
+            [player(3, name="Recovered", slot=ids.IR_SLOT,
+                    injury_status="ACTIVE")],
+            self._declined(drop=False),
+            cap=13, use=13, league=h.lg,
+        )
+        self.assertIsNone(got)
+        self.assertTrue(h.ha.sent, "silence is the bug being fixed")
+        sent = h.ha.sent[-1]
+        self.assertIn("frozen", sent["title"].lower())
+        self.assertIn("ESPN app", sent["message"])
+
+    def test_end_to_end_the_run_hands_the_question_back(self):
+        """The whole 2026-12-06 path, from stranded player to tappable card.
+
+        A reviewer that refuses the drop, a recovered man on IR, a full active
+        roster -- and the run must come back holding a question rather than
+        nothing.
+        """
+        import judge as judge_mod
+
+        class _Vetoes:
+            model = "stub"
+
+            def review(self, *_a, **_k):
+                return judge_mod.Verdict(
+                    approve=False, reason="Weak is a 44%-owned asset")
+
+        # Three active players for three active spots, plus the man stuck on
+        # IR: there is nowhere to put him without dropping somebody.
+        blocked = [player(1), player(2, name="Weak"),
+                   player(4, name="Benchwarmer", slot=BENCH),
+                   player(3, name="Recovered", slot=ids.IR_SLOT,
+                          injury_status="ACTIVE")]
+        h = _Harness(judge=_Vetoes(),
+                     read=_Read(pool=[player(90, name="Better", slot=BENCH)],
+                                fresh_roster=blocked))
+        h.roster = blocked
+        h.projections = {1: projection(1, 60.0), 2: projection(2, 5.0),
+                         3: projection(3, 30.0), 4: projection(4, 6.0)}
+        h.values = {1: 60.0, 2: 5.0, 3: 30.0, 4: 6.0}
+
+        decisions, notes = h.consider_all(
+            target={1: START, 2: START, 4: BENCH, 3: ids.IR_SLOT},
+            stranded=(3,))
+
+        unblock = [d for d in decisions
+                   if d.reason == addrop_mod.REASON_UNBLOCK]
+        self.assertTrue(
+            unblock,
+            "the reviewer said no and the roster is frozen, so the user has "
+            "to be asked: %s" % notes)
+        self.assertIsNone(unblock[0].add, "no acquisition is possible here")
+        self.assertIsNotNone(unblock[0].drop)
+
+    def test_an_escalation_is_never_executed_on_our_own_authority(self):
+        """It is a reviewer-refused drop. Autonomy decides who approves an
+        *approved* move; it cannot promote a vetoed one."""
+        h = _Harness(autonomy=True)
+        plan = dataclasses.replace(
+            self._declined()[0][0], reason=addrop_mod.REASON_UNBLOCK,
+            rationale="roster frozen")
+        h.offer(plan)
+        row = h.store.rows[0]
+        self.assertFalse(row.auto_approve)
+        self.assertEqual(h.lg.write.calls, [],
+                         "nothing may reach ESPN without a tap")
+        self.assertTrue(h.ha.sent[-1]["actions"],
+                        "a question needs buttons")
+        self.assertIn("FROZEN", h.ha.sent[-1]["title"])
 
 
 class TestOffering(unittest.TestCase):

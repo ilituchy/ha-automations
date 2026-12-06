@@ -6,6 +6,23 @@ All notable changes to this app are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- A frozen roster now reaches the user instead of stopping at the status page.
+  When an ineligible player holds an IR slot and the active roster is full,
+  the only way out is a drop, and the reviewer had been refusing every
+  candidate on the player's own merits -- a fair answer to a narrower question
+  than the one that mattered. Two changes: the reviewer is now told that one
+  such player blocks *every* acquisition the team makes, so it weighs the drop
+  against the week's transactions rather than against one returnee's minutes;
+  and if it still refuses them all, the cheapest refused drop comes back as an
+  approval card carrying the objection verbatim, under the title "ROSTER
+  FROZEN -- drop to unblock?". Such a card is never auto-executed, whatever
+  `autonomy_add_drop` says, because it is a move the reviewer vetoed and the
+  point of it is to ask. Where no candidate exists at all the user is notified
+  directly, and the message distinguishes a roster with room -- which the next
+  lineup write seats him from, with nothing for the user to do -- from a full
+  one, which needs a move in ESPN's own app.
+
 ### Fixed
 - A recovered player still sitting on IR no longer costs the run its pickups
   silently. ESPN gates *every* acquisition behind it --

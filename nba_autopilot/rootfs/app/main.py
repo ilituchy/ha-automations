@@ -603,6 +603,12 @@ class Autopilot:
             "reads the pool or offers a pickup while one is there, and the "
             "preflight names him instead of letting the tap return a 409"
         )
+        log.info(
+            "addrop: a frozen roster now reaches you instead of the status "
+            "page: the reviewer is told that an ineligible man on IR blocks "
+            "every add, and if it still refuses every drop the cheapest one "
+            "comes back as an approval card carrying its objection"
+        )
 
         for lg in self.leagues:
             try:
@@ -1297,6 +1303,20 @@ class Autopilot:
                 "(%s); ESPN blocks every add until that is cleared",
                 len(ir_blocked), ", ".join(e.name for e in ir_blocked),
             )
+            # Telling the status page is not telling anybody. A frozen
+            # transaction wire is the one condition where doing nothing is not
+            # a safe default: it does not clear itself, every pickup for the
+            # rest of the week fails, and the run has already decided it will
+            # not act on its own. So it goes to the user, with the cheapest
+            # way out attached where there is one.
+            unblock = self._unblock_proposal(
+                ir_blocked, ir_declined,
+                cap=ids.active_roster_cap(settings.lineup_slot_counts),
+                use=ids.active_roster_use(e.current_slot for e in roster),
+                league=lg,
+            )
+            if unblock is not None:
+                ir_accepted.append(unblock)
             return ir_accepted, notes, ir_declined
 
         try:
@@ -2387,6 +2407,102 @@ class Autopilot:
                 "%s" % (lg.name, swap, str(exc)[:200]),
             )
 
+    def _unblock_proposal(
+        self,
+        blocked: Sequence[Any],
+        ir_declined: Sequence[Tuple["addrop_mod.AddDropPlan", str, bool]],
+        *,
+        cap: int,
+        use: int,
+        league: "League",
+    ) -> Optional["addrop_mod.AddDropPlan"]:
+        """The drop to put in front of the user when ESPN has frozen the wire.
+
+        A recovered player in an IR slot stops the team acquiring anybody
+        (``TRAN_ROSTER_ADD_IR_VIOLATION``). When the active roster is full,
+        the only way out is a drop -- and the reviewer has just refused every
+        candidate cheap enough to be worth proposing.
+
+        Those refusals are not wrong, they are answering a narrower question:
+        is this player worth losing for the man coming back? Nobody asked them
+        whether he is worth losing to make the team able to transact at all,
+        and that trade-off is the user's to make, not the reviewer's and not
+        this app's. So the cheapest refused candidate is re-offered as a
+        question, carrying the reviewer's objection verbatim so the answer is
+        an informed one.
+
+        Returns ``None`` when there is no candidate at all -- every droppable
+        man is ``never_drop``, locked, or started. Then there is nothing to
+        approve and the user is told so directly, because the fix has to
+        happen in ESPN's own app.
+
+        2026-12-06, Chairman's. Quickley came back healthy onto a full roster;
+        the reviewer blocked all three candidates on their own merits; the run
+        noted it on the status page and went quiet. The user found out when a
+        pickup he had approved came back as a 409 two days later.
+        """
+        who = ", ".join(e.name for e in blocked)
+        plural = len(blocked) > 1
+        head = (
+            "%s %s healthy and still %s an IR slot, so ESPN is refusing "
+            "*every* pickup for this team until %s moved "
+            "(TRAN_ROSTER_ADD_IR_VIOLATION). All %d active spot(s) are "
+            "taken, so seating %s means dropping somebody."
+            % (who, "are" if plural else "is",
+               "holding" if plural else "holding",
+               "they are" if plural else "he is",
+               cap, "them" if plural else "him")
+        )
+        tail = (
+            "Lineups are not affected either way -- they are still being set "
+            "every sweep. A drop is only needed to unfreeze pickups."
+        )
+
+        for plan, why, _unreachable in ir_declined:
+            if plan.drop is None:
+                continue
+            return dataclasses.replace(
+                plan,
+                reason=addrop_mod.REASON_UNBLOCK,
+                rationale="\n\n".join((
+                    head,
+                    "Cheapest way out: drop %s." % plan.drop.describe(),
+                    "The reviewer refused this on the player's own merits: %s"
+                    % why,
+                    "It was weighing him against the one man coming off IR, "
+                    "not against a roster that cannot transact. That is your "
+                    "call.",
+                    tail,
+                )),
+            )
+
+        # Two very different no-candidate cases, and telling the user to go
+        # and fix it by hand in the one that fixes itself would be worse than
+        # saying nothing. A roster with room means the lineup layer can seat
+        # him on its own and is only waiting for a write that lands -- the
+        # drop is needed when there is nowhere to put him.
+        if use < cap:
+            why = (
+                "There is nothing to approve and nothing for you to do: %d of "
+                "%d active spot(s) are in use, so there is room to seat %s "
+                "without dropping anybody. The lineup write does that by "
+                "itself -- this run's was refused, and the next sweep will "
+                "try again. Pickups stay blocked until it lands."
+                % (use, cap, "them" if plural else "him")
+            )
+        else:
+            why = (
+                "There is nobody to propose: every droppable player is on "
+                "never_drop, locked by a started game, or in a scoring slot "
+                "this run set. You will have to make the move in the ESPN "
+                "app."
+            )
+        self._notify_problem(
+            "%s: roster frozen, no drop to offer" % league.name,
+            "\n\n".join((head, why, tail)),
+        )
+        return None
+
     def _offer_addrop(
         self,
         run_id: str,
@@ -2410,7 +2526,13 @@ class Autopilot:
         anyone reading the row later.
         """
         payload = self._addrop_payload(decision, matchup_period)
-        auto = bool(self.cfg.autonomy_add_drop)
+        # A plan the reviewer refused is never executed on our own authority,
+        # whatever the autonomy flags say. ``REASON_UNBLOCK`` exists only to
+        # ask the user a question the reviewer was not asked -- see
+        # ``_unblock_proposal`` -- and auto-approving it would turn that
+        # question into the app overruling its own safety check.
+        escalation = decision.reason == addrop_mod.REASON_UNBLOCK
+        auto = bool(self.cfg.autonomy_add_drop) and not escalation
         proposal = self.store.propose(
             run_id, "ADD_DROP", payload,
             rationale=decision.rationale,
@@ -2425,7 +2547,8 @@ class Autopilot:
         swap = _swap_label(decision)
         title = "%s: %s %s%s" % (
             lg.name,
-            ("activate" if decision.add is None else "add/drop") if auto
+            "ROSTER FROZEN -- drop to unblock?" if escalation
+            else ("activate" if decision.add is None else "add/drop") if auto
             else ("activate off IR?" if decision.add is None
                   else "approve add/drop?"),
             swap,
