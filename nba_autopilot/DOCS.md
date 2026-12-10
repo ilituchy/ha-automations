@@ -1325,7 +1325,62 @@ Two deliberate limits:
 Restarting the add-on repeatedly -- a deploy, say -- does not re-run anything,
 because the day's run is already on record.
 
-A league that errors out is logged and skipped; the remaining leagues still run.
+A league that errors out is logged and skipped; the remaining leagues still run,
+and you get a notification naming the league and the error -- see below for why
+that matters more than it sounds.
+
+### Catching up only helps if the app is running to catch up
+
+All of the above assumes the add-on came back. On 2026-12-09 it did not, and
+the catch-up machinery never got a chance to fire.
+
+The host rebooted together with its router. The supervisor starts add-ons as
+soon as the host is up, which on a router reboot is well before WAN and DNS
+are, so the very first ESPN read of the new process failed with a name
+resolution error. `startup_checks` treated that the same way it treats a wrong
+league id -- `ok = False` -- `main` exited with status 1, the watchdog retried
+into the same not-yet-ready network, and the supervisor gave up. The next
+morning the add-on was still stopped, the panel said only *"the app needs to be
+started"*, and the 09:00 run had not happened. Nothing had notified anybody,
+because the thing that would have done the notifying was the process that had
+exited.
+
+The bug was conflating two failures that deserve opposite answers:
+
+* **A league we cannot reach** is a reason to *retry*. It is also the single
+  most likely failure at boot, and the least informative, because at boot the
+  network is the thing least likely to be ready.
+* **A league we must not write to** -- a team the `SWID` does not own, an
+  expired cookie, an indeterminate write from last time -- is a reason to
+  *stop*, and still is.
+
+So an unreachable league no longer prevents scheduling. It logs a warning
+naming the leagues involved, and the scheduled run and the catch-up check both
+re-read ESPN from scratch:
+
+```
+league 85600446 unreachable: Name or service not known
+starting anyway: 1 of 2 league(s) were unreachable at boot ([85600446]).
+A cold start races the network, so the first read of the process is the
+one most likely to fail.
+```
+
+Two consequences worth stating plainly.
+
+**The ownership check is skipped for a league that was unreachable at boot.**
+That is safe, not an oversight: it is defence in depth, not the guard.
+`EspnWrite._require_ownership` re-reads which teams the `SWID` owns and raises
+`PreflightError` before *every* lineup write, add/drop and cancel, so a league
+that slipped past the boot loop still cannot be written to by mistake.
+
+**A permanently broken league is now a running add-on rather than a dead one**,
+which is only an improvement if you find out. The add-on log holds about a
+hundred lines, so an error written only there is an error nobody sees -- by the
+morning after, three missed runs had already scrolled past. `run_once`
+therefore notifies when a league fails, on the shared `autopilot-problem` tag
+so that a league broken for a week replaces its own notice instead of stacking
+seven of them.
+
 Results are written to the status UI and to SQLite at `/data/autopilot.db`,
 which is private to the app and included in backups. Every run row and journal
 row records which league it belonged to.

@@ -7,6 +7,26 @@ All notable changes to this app are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- The add-on no longer refuses to start when ESPN is briefly unreachable, which
+  is what kept it down after a reboot. The host restarted together with its
+  router on 2026-12-09; the supervisor started the add-on before WAN and DNS
+  were up, the first ESPN read failed with a name-resolution error,
+  `startup_checks` scored that the same as a wrong league id, `main` exited 1,
+  and the watchdog retried into the same dead network and gave up. The next
+  morning the add-on was still stopped, the panel said only "the app needs to
+  be started", and the 09:00 run had not run -- the catch-up machinery that
+  exists for exactly this case never got to fire, because nothing was running
+  to fire it. A league that cannot be *reached* is now a warning and a retry; a
+  league that must not be *written to* (unowned team, expired cookie, stuck
+  write) still stops the boot, unchanged. The ownership check is skipped for an
+  unreachable league, which is safe because `EspnWrite._require_ownership`
+  re-verifies the owning SWID before every single write.
+- A league whose run fails now notifies you instead of only logging. The
+  add-on log keeps about a hundred lines, so the evidence of a missed run
+  scrolls away within the day -- and making the boot check non-fatal is only an
+  improvement if a league that keeps failing is still visible. One notification
+  per run on the existing `autopilot-problem` tag, so a week of failures
+  replaces its own notice rather than stacking.
 - A healthy player stuck on IR is now always proposed as a move. The planner
   used to decline when seating him cost more than he was worth -- "he stays
   parked, and giving him away instead is a call for the owner" -- which was

@@ -539,6 +539,12 @@ class Autopilot:
 
     def startup_checks(self) -> bool:
         ok = True
+        #: Leagues ESPN would not answer for *right now*. Kept apart from
+        #: ``ok`` because the two deserve opposite answers: a league we cannot
+        #: reach is a reason to retry, and a league we must not write to is a
+        #: reason to stop. Conflating them is what kept the add-on down after
+        #: a reboot -- see the summary at the end of this method.
+        unreachable: List[int] = []
         log.info("config: %s", json.dumps(self.cfg.redacted(), default=str))
         # Also the deploy canary for the read-back change: it prints on every
         # start, so one glance at the log after a rebuild says which image is
@@ -610,6 +616,13 @@ class Autopilot:
             "comes back as an approval card carrying its objection"
         )
         log.info(
+            "boot: a league ESPN will not answer for is no longer a reason to "
+            "refuse to schedule -- a cold start races the network, and exiting "
+            "1 left the add-on stopped until somebody pressed Start; a league "
+            "we must not write to still stops the boot, and a league that "
+            "fails its run now notifies instead of only reaching the log"
+        )
+        log.info(
             "addrop: a man stuck on IR is now always proposed as a move, "
             "never declined for being worth no more than the drop he costs: "
             "the roster is frozen until he leaves the slot, so the only "
@@ -638,8 +651,18 @@ class Autopilot:
                 )
                 return False
             except EspnError as exc:
-                log.error("league %d unreachable: %s", lg.ref.league_id, exc)
-                ok = False
+                # Deliberately not fatal, and not ``ok = False``. This branch
+                # catches "the network is not up yet" as readily as "the
+                # league id is wrong", and the cost of treating the first as
+                # the second was the add-on staying dead until a human pressed
+                # Start. The ownership check below is skipped for this league
+                # as a result -- which is safe, because it is defence in
+                # depth: ``EspnWrite._require_ownership`` re-reads the owning
+                # SWID and raises ``PreflightError`` before *every* write, so
+                # a league that slipped past this loop still cannot be written
+                # to by mistake.
+                log.warning("league %d unreachable: %s", lg.ref.league_id, exc)
+                unreachable.append(int(lg.ref.league_id))
                 continue
 
             mine = lg.read.my_team_ids()
@@ -685,6 +708,25 @@ class Autopilot:
                 "SHADOW MODE: the full pipeline runs and notifies, but no "
                 "request reaches ESPN. Turn this off once a few runs look right."
             )
+
+        if unreachable and ok:
+            # A cold boot races the network. The supervisor starts us as soon
+            # as the host is up, which on a router reboot is well before WAN
+            # and DNS are, so the very first ESPN read of the process is the
+            # one most likely to fail -- and it is the least informative
+            # failure in the app's life. Returning False here exited the
+            # process with status 1; the watchdog retried, hit the same
+            # not-yet-ready network, and gave up, leaving an add-on whose
+            # panel said only "the app needs to be started".
+            log.warning(
+                "starting anyway: %d of %d league(s) were unreachable at boot "
+                "(%s). A cold start races the network, so the first read of "
+                "the process is the one most likely to fail. The scheduled "
+                "run and the catch-up check both re-read ESPN, and a run "
+                "missed while this was true is recovered rather than skipped. "
+                "If it is still failing at the next run you will be notified.",
+                len(unreachable), len(self.leagues), unreachable,
+            )
         return ok
 
     def _notify_problem(self, title: str, message: str) -> None:
@@ -706,13 +748,33 @@ class Autopilot:
         no corresponding benefit.
         """
         run_ids: List[str] = []
+        failed: List[tuple] = []
         for lg in self.leagues:
             try:
                 run_ids.append(self.run_league(lg))
             except EspnError as exc:
                 log.error("league %s failed: %s", lg.name, exc)
-            except Exception:  # noqa: BLE001 - one league must not kill the rest
+                failed.append((lg.name, str(exc)))
+            except Exception as exc:  # noqa: BLE001 - one league must not kill the rest
                 log.exception("league %s raised", lg.name)
+                failed.append((lg.name, "%s: %s" % (type(exc).__name__, exc)))
+
+        if failed:
+            # The counterpart to the boot check no longer being fatal. That
+            # change is only honest if a league that keeps failing still
+            # reaches you: the add-on log holds about a hundred lines, so an
+            # error only ever written there is an error nobody sees. One
+            # notification per run, on the shared problem tag, so a league
+            # broken for a week replaces its own notice instead of stacking
+            # seven of them.
+            self._notify_problem(
+                "Autopilot could not finish: %s"
+                % ", ".join(name for name, _ in failed),
+                "%s. The next sweep retries on its own. If it keeps failing, "
+                "an expired espn_s2 cookie and a changed league id are the "
+                "two usual causes."
+                % "; ".join("%s -- %s" % (name, why) for name, why in failed),
+            )
         return run_ids
 
     def season_calendar(self) -> Optional[SeasonCalendar]:

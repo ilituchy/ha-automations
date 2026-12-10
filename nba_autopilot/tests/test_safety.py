@@ -1194,3 +1194,206 @@ class TestTheForecastJournal(unittest.TestCase):
                 "NO-SUCH-RUN", league_id=7, scoring_period=4,
                 rows=self._rows((1, "Ghost", 0, 10.0)),
             )
+
+
+# --------------------------------------------------------------------------
+# A cold boot races the network
+# --------------------------------------------------------------------------
+
+import main as main_mod  # noqa: E402
+from espn.read import EspnAuthError, EspnError  # noqa: E402
+
+
+class _BootHa:
+    """Only the three things ``startup_checks`` and ``_notify_problem`` touch."""
+
+    def __init__(self, external="https://example.ui.nabu.casa"):
+        self._external = external
+        self.notices = []
+
+    def check_external_url(self):
+        return self._external
+
+    def notify(self, **kw):
+        self.notices.append(kw)
+
+    def persistent_notification(self, title, message):
+        self.notices.append({"title": title, "message": message})
+
+
+class _BootStore:
+    def __init__(self, stuck=()):
+        self._stuck = list(stuck)
+
+    def stuck_writes(self):
+        return list(self._stuck)
+
+
+class _BootRead:
+    """A league read that fails in exactly one chosen way."""
+
+    def __init__(self, *, raises=None, owned=(7,)):
+        self._raises = raises
+        self._owned = set(owned)
+
+    def league_settings(self):
+        if self._raises is not None:
+            raise self._raises
+        return settings(name="A League", scoring_type="H2H_POINTS")
+
+    def my_team_ids(self):
+        return set(self._owned)
+
+
+def _boot_league(league_id, team_id=7, **kw):
+    read = _BootRead(**kw)
+    ref = type("Ref", (), {"league_id": league_id, "team_id": team_id})()
+    return type("Lg", (), {"ref": ref, "read": read,
+                           "name": "league %d" % league_id})()
+
+
+def _boot_app(*leagues, stuck=(), ha=None, shadow=False):
+    app = object.__new__(main_mod.Autopilot)
+    app.cfg = type("Cfg", (), {
+        "redacted": lambda self: {},
+        "shadow_mode": shadow,
+    })()
+    app.leagues = list(leagues)
+    app.ha = ha or _BootHa()
+    app.store = _BootStore(stuck)
+    return app
+
+
+class TestAColdBootRacesTheNetwork(unittest.TestCase):
+    """``startup_checks`` returning False exits the process with status 1.
+
+    The host rebooted together with its router. The supervisor started the
+    add-on as soon as the host was up, which was before WAN and DNS were, so
+    the first ESPN read of the process failed; ``startup_checks`` treated that
+    exactly as it treats a wrong league id and returned False; ``main``
+    exited 1; the watchdog retried into the same not-yet-ready network and
+    gave up. The add-on was still stopped the next morning and the panel said
+    only "the app needs to be started" -- so the 09:00 run did not happen
+    either, and no notification said why.
+
+    The distinction the method now draws is between a league it *cannot
+    reach* and a league it *must not write to*. Only the second is a reason
+    not to schedule.
+    """
+
+    def test_a_league_unreachable_at_boot_does_not_stop_the_schedule(self):
+        app = _boot_app(_boot_league(1, raises=EspnError("Name or service not known")))
+        with self.assertLogs("autopilot", level="WARNING"):
+            self.assertTrue(app.startup_checks())
+
+    def test_every_league_unreachable_still_does_not_stop_the_schedule(self):
+        """The reboot case: nothing is reachable, because nothing is up yet."""
+        app = _boot_app(
+            _boot_league(1, raises=EspnError("timed out")),
+            _boot_league(2, raises=EspnError("timed out")),
+        )
+        self.assertTrue(app.startup_checks())
+
+    def test_the_log_names_the_leagues_it_could_not_reach(self):
+        app = _boot_app(_boot_league(85600446, raises=EspnError("dns")))
+        with self.assertLogs("autopilot", level="WARNING") as caught:
+            app.startup_checks()
+        blob = "\n".join(caught.output)
+        self.assertIn("85600446", blob)
+        self.assertIn("starting anyway", blob)
+
+    def test_an_expired_cookie_still_stops_the_boot(self):
+        """Unchanged, and must stay that way: this one needs a human."""
+        ha = _BootHa()
+        app = _boot_app(_boot_league(1, raises=EspnAuthError("401")), ha=ha)
+        with self.assertLogs("autopilot", level="ERROR"):
+            self.assertFalse(app.startup_checks())
+        self.assertTrue(any("cookie" in str(n.get("title", "")).lower()
+                            for n in ha.notices))
+
+    def test_a_team_we_do_not_own_still_stops_the_boot(self):
+        """The safety guard. A typo here edits a leaguemate's roster."""
+        app = _boot_app(_boot_league(1, team_id=4, owned=(7,)))
+        with self.assertLogs("autopilot", level="ERROR"):
+            self.assertFalse(app.startup_checks())
+
+    def test_a_stuck_write_still_stops_the_boot(self):
+        app = _boot_app(_boot_league(1), stuck=[{"id": "w1"}])
+        with self.assertLogs("autopilot", level="ERROR"):
+            self.assertFalse(app.startup_checks())
+
+    def test_an_unreachable_league_does_not_mask_another_leagues_refusal(self):
+        """The two conditions are tracked separately, so both still apply."""
+        app = _boot_app(
+            _boot_league(1, raises=EspnError("dns")),
+            _boot_league(2, team_id=4, owned=(7,)),
+        )
+        with self.assertLogs("autopilot", level="ERROR"):
+            self.assertFalse(app.startup_checks())
+
+    def test_a_reachable_league_says_nothing_about_starting_anyway(self):
+        app = _boot_app(_boot_league(1))
+        with self.assertLogs("autopilot", level="INFO") as caught:
+            self.assertTrue(app.startup_checks())
+        self.assertNotIn("starting anyway", "\n".join(caught.output))
+
+
+class TestAFailedRunReachesYou(unittest.TestCase):
+    """The counterpart to the boot check no longer being fatal.
+
+    Making a boot failure non-fatal trades a dead add-on for a running one,
+    and that is only an improvement if a league that keeps failing is still
+    visible. ``run_once`` logged the failure and returned, and the add-on log
+    holds about a hundred lines -- so on the morning after, the evidence of
+    three missed runs had already scrolled away.
+    """
+
+    def test_a_failed_league_notifies_instead_of_only_logging(self):
+        ha = _BootHa()
+        app = _boot_app(_boot_league(1), ha=ha)
+
+        def boom(lg):
+            raise EspnError("500 from ESPN")
+
+        app.run_league = boom
+        with self.assertLogs("autopilot", level="ERROR"):
+            self.assertEqual([], app.run_once())
+        self.assertTrue(ha.notices)
+        blob = json.dumps(ha.notices)
+        self.assertIn("league 1", blob)
+        self.assertIn("500 from ESPN", blob)
+
+    def test_an_unexpected_error_notifies_too_and_names_its_type(self):
+        ha = _BootHa()
+        app = _boot_app(_boot_league(1), ha=ha)
+
+        def boom(lg):
+            raise ZeroDivisionError("nope")
+
+        app.run_league = boom
+        with self.assertLogs("autopilot", level="ERROR"):
+            app.run_once()
+        self.assertIn("ZeroDivisionError", json.dumps(ha.notices))
+
+    def test_one_league_failing_does_not_stop_the_other(self):
+        ha = _BootHa()
+        app = _boot_app(_boot_league(1), _boot_league(2), ha=ha)
+
+        def half(lg):
+            if lg.ref.league_id == 1:
+                raise EspnError("down")
+            return "run-2"
+
+        app.run_league = half
+        with self.assertLogs("autopilot", level="ERROR"):
+            self.assertEqual(["run-2"], app.run_once())
+        blob = json.dumps(ha.notices)
+        self.assertIn("league 1", blob)
+        self.assertNotIn("run-2", blob)
+
+    def test_a_clean_run_notifies_nothing(self):
+        ha = _BootHa()
+        app = _boot_app(_boot_league(1), ha=ha)
+        app.run_league = lambda lg: "run-1"
+        self.assertEqual(["run-1"], app.run_once())
+        self.assertEqual([], ha.notices)
