@@ -1249,7 +1249,7 @@ def plan_ir_activation(
         gain=gain,
         reason=REASON_IR,
         rationale=_ir_rationale(back, out, gain, lam, prices, matchup,
-                                rule.roster_cap),
+                                rule.roster_cap, outlook=outlook),
         notes=tuple(notes),
     )
 
@@ -1307,6 +1307,7 @@ def _ir_rationale(
     prices: Mapping[int, float],
     matchup: Optional[MatchupScore],
     roster_cap: int,
+    outlook: Optional["outlook_mod.MatchupOutlook"] = None,
 ) -> str:
     """The IR activation, in numbers a human can check.
 
@@ -1330,8 +1331,20 @@ def _ir_rationale(
         % gain,
         "A game off the cap prices at %.2f; a starting slot prices at %s."
         % (lam, _describe_prices(prices)),
+        # Front of the card, not behind "Show details", and deliberately.
+        # The number above is this week's, and this week's number is what
+        # named Walker Kessler as the cheapest drop on 2026-12-11. Whoever
+        # reads this card is being asked to approve a *permanent* move, so
+        # the quantity that decides it permanently belongs where they can see
+        # it without clicking.
+        "Who leaves is chosen on what he is worth to keep rather than on "
+        "that net: %s at %.1f per game is the least of them, and a player "
+        "whose NBA team has already finished the week is not cheap, he is "
+        "merely idle." % (out.name, out.per_game),
     ]
-    if matchup is not None:
+    if outlook is not None:
+        lines.append(outlook.describe(max(out.surplus - back.surplus, 0.0)))
+    elif matchup is not None:
         lines.append(matchup.describe().capitalize() + ".")
     return " ".join(lines)
 

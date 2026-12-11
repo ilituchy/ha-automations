@@ -1592,3 +1592,27 @@ class TestWhoLeavesWhenTheWeekIsNearlyOver(unittest.TestCase):
         plan = self.case(values={1: 40.0, 2: 30.0, 3: 36.0, 4: 10.0, 9: 1.0})
         self.assertEqual("ir-unblock", plan.reason)
         self.assertEqual("Returnee", plan.drop.name)
+
+    # -- the explanation has to be on the front of the card ---------------
+
+    def test_the_rationale_itself_names_the_keep_measure(self):
+        """Not behind "Show details".
+
+        The card asks for approval of a permanent move, and the number
+        printed above it is this week's. Saying which quantity actually chose
+        the victim is what would have made the Kessler card self-evidently
+        wrong to anybody reading it.
+        """
+        plan = self.case(outlook=self.ahead())
+        self.assertIn("what he is worth to keep", plan.rationale)
+        self.assertIn("merely idle", plan.rationale)
+        self.assertIn("Weak", plan.rationale)
+
+    def test_the_rationale_carries_the_projected_final(self):
+        plan = self.case(outlook=self.ahead())
+        self.assertIn("projecting the rest of both rosters", plan.rationale)
+
+    def test_without_an_outlook_the_rationale_falls_back_to_the_score(self):
+        plan = self.case(outlook=None)
+        self.assertIn("what he is worth to keep", plan.rationale)
+        self.assertNotIn("projecting the rest of both rosters", plan.rationale)

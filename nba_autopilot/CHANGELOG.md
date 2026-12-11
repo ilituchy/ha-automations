@@ -34,6 +34,12 @@ All notable changes to this app are documented here. The format follows
   worthless to keep because Dallas had stopped playing. This was the same bug
   one level down, in the tie-break that decides whether the returnee is seated
   or given away, and it would have dropped him outright.
+- The approval card says on its face which quantity chose the victim, instead
+  of leaving it behind "Show details". The card asks approval for a permanent
+  move and the net it prints is this week's, so the rationale now adds the
+  per-game reading that actually decided it -- "a player whose NBA team has
+  already finished the week is not cheap, he is merely idle" -- and the
+  projected final of both rosters.
 - A drop is now checked against the projected margin before it is proposed. The
   planner walks the release order worst-first and takes the first candidate the
   matchup can still afford, costed as the **net** of the returnee's remaining
