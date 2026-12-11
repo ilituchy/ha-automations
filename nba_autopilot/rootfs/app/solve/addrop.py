@@ -87,16 +87,23 @@ at with a discount rate.
 
 What the matchup score is and is not used for
 ---------------------------------------------
-ESPN publishes no projected total for basketball, so we know the score *so far*
-and nothing about where it is heading -- we have our own roster to project but
-not the opponent's. That rules out any "this one is already decided" test,
-which would need exactly the number we do not have.
+ESPN publishes no projected total for basketball, so the score ESPN gives us is
+the one *so far*. For a long time this module took that to mean nothing
+forward-looking was available -- "we have our own roster to project but not the
+opponent's" -- and refused any "this one is already decided" test on those
+grounds. The first half was right and the second was not:
+``EspnRead.roster`` has always taken a ``team_id``, so the opponent's roster
+prices through the same pipeline ours does. See :mod:`solve.outlook`, which
+does exactly that, and the ``outlook`` argument to
+:func:`plan_ir_activation`.
 
-It is used in one direction only: when we are behind by less than the move
-would gain, the move can flip the scoreboard by itself, and the churn floor
-drops to zero. *"that could decide a matchup."* The floor is never *raised* for
-being ahead -- an accumulated lead with no opponent projection behind it is not
-evidence the week is safe.
+:class:`MatchupScore` itself is still used in one direction only, and that is
+unchanged: when we are behind by less than the move would gain, the move can
+flip the scoreboard by itself, and the churn floor drops to zero. *"that could
+decide a matchup."* The floor is never *raised* for being ahead -- an
+accumulated lead is not by itself evidence the week is safe, and the projected
+margin that *is* such evidence lives in :class:`~solve.outlook.MatchupOutlook`
+rather than here.
 
 Boundaries
 ----------
@@ -130,6 +137,7 @@ from models import (
     Projection,
     RosterEntry,
 )
+from solve import outlook as outlook_mod
 from solve.calendar import game_days_for
 
 log = logging.getLogger(__name__)
@@ -931,6 +939,7 @@ def plan_ir_activation(
     review_blocked: Iterable[str] = (),
     keeper_drop_fraction: float = DEFAULT_KEEPER_DROP_FRACTION,
     may_drop_starters: bool = False,
+    outlook: Optional["outlook_mod.MatchupOutlook"] = None,
 ) -> AddDropPlan:
     """Free an active spot for a healthy player stuck on IR.
 
@@ -1028,7 +1037,9 @@ def plan_ir_activation(
     # one most worth paying a roster spot for.
     returnees = sorted(
         (rule.priced[int(e.player_id)] for e in want),
-        key=lambda c: (c.surplus, c.per_game), reverse=True,
+        key=lambda c: (outlook_mod.release_value(
+            c.per_game, c.p_play, games_left=c.games), c.surplus),
+        reverse=True,
     )
     back = returnees[0]
     if len(returnees) > 1:
@@ -1093,17 +1104,72 @@ def plan_ir_activation(
         )
         return nothing()
 
-    # Cheapest out, ordered exactly as :func:`_pair_key` orders a swap's drop
-    # side: a man on no NBA team first, then the least likely to suit up, then
-    # the lowest projection. Stating it differently here is how the two
-    # decisions come to disagree about who is expendable -- and the ordering
-    # matters most in exactly the case this function handles, where half the
-    # bench has a surplus of zero and the tie-break *is* the decision.
-    out = min(
+    # Who to release, which is not the question "who do we bench tonight" and
+    # must not be answered with that question's number.
+    #
+    # This used to lead with ``surplus``. On 2026-12-11 that named Walker
+    # Kessler -- 36.0 a game, 95% owned -- as the cheapest man on the roster,
+    # because Utah had finished its week and his surplus was therefore +0.0,
+    # which every bench body with a Saturday game beat. Dallas had finished
+    # too, so seating Luka Doncic was worth +0.0 as well: a permanent loss for
+    # no gain, and the solver had no way to notice, because to a quantity
+    # measured over the rest of the week "no games left" and "worthless" are
+    # the same number. The error grows as the week runs out and is largest on
+    # its last day -- which is exactly when a returnee is most likely to be
+    # stranded, so the ranking was at its worst precisely when used.
+    #
+    # Release value instead: per game, scaled by the chance he suits up,
+    # neither of which shrinks with the horizon. Surplus keeps the job it is
+    # good at, breaking ties.
+    ranked = sorted(
         outs,
-        key=lambda c: (c.surplus, 0 if not c.on_nba_team else 1,
-                       c.p_play, c.per_game),
+        key=lambda c: (0 if not c.on_nba_team else 1,
+                       outlook_mod.release_value(
+                           c.per_game, c.p_play, games_left=c.games),
+                       c.surplus),
     )
+
+    # What losing him costs *this week* is the net, not his surplus alone:
+    # the returnee plays the remaining days too, and when he has more of them
+    # left than the man going out the swap adds points rather than spending
+    # them.
+    def weekly_cost(c: Candidate) -> float:
+        return max(c.surplus - back.surplus, 0.0)
+
+    out = ranked[0]
+    if outlook is not None and outs:
+        affordable = [c for c in ranked if outlook.survives(weekly_cost(c))]
+        if not affordable:
+            # Every way to unfreeze the roster hands the opponent this week.
+            # Said rather than silently paid for: the alternative the old code
+            # would have reached for is dropping whoever is cheapest *this
+            # week*, and that man is cheap this week precisely because he has
+            # no games left, which is a property of the NBA calendar and not
+            # of how good he is.
+            notes.append(
+                "%s is healthy on IR, but every player we could drop for him "
+                "is worth more to this week's scoreboard than the matchup can "
+                "spare. %s Cheapest is %s at %.1f. Leaving the roster frozen "
+                "costs only the pickups we cannot make%s -- so it waits, and "
+                "the next run prices it against a fresh week."
+                % (back.name, outlook.describe(),
+                   ranked[0].name, weekly_cost(ranked[0]),
+                   ", and he has no games left this week either"
+                   if back.games <= 0 else
+                   " and %d game(s) of %s's" % (back.games, back.name))
+            )
+            return nothing()
+        out = affordable[0]
+        if out is not ranked[0]:
+            notes.append(
+                "%s is the cheapest man to lose for good, but his remaining "
+                "games are worth %.1f and the matchup has %.0f to spare, so "
+                "%s goes instead"
+                % (ranked[0].name, weekly_cost(ranked[0]), outlook.margin,
+                   out.name)
+            )
+        notes.append(outlook.describe(weekly_cost(out)))
+
     gain = back.surplus - out.surplus
 
     # Strictly positive, and no churn floor. The floor exists to stop a weekly
@@ -1144,7 +1210,11 @@ def plan_ir_activation(
         # breaks a tie on elsewhere and the only reading that survives an
         # exhausted horizon. Unfreezing is not optional; the only question is
         # which of the two leaves, and the better player stays.
-        if (back.surplus, back.per_game) > (out.surplus, out.per_game):
+        back_keep = outlook_mod.release_value(
+            back.per_game, back.p_play, games_left=back.games)
+        out_keep = outlook_mod.release_value(
+            out.per_game, out.p_play, games_left=out.games)
+        if back_keep > out_keep:
             notes.append(
                 "%s is healthy on IR and seating him is worth %.1f points "
                 "this week against dropping %s -- a wash, with the horizon "

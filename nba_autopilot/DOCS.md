@@ -967,7 +967,84 @@ ESPN has itself pinned to IR with a queued activation reads `ir_eligible`
 false while sitting there perfectly legally, and refusing that team's pickups
 over him would be the check inventing a block ESPN does not apply.
 
-#### "He stays parked" was never the free option
+#### Who leaves is not the same question as who sits tonight
+
+`surplus` is what a player adds over the days **left in this matchup period**.
+It is the right number for benching somebody and the wrong number for releasing
+him, and the planner used it for both.
+
+On 2026-12-11 it offered to drop **Walker Kessler** -- 36.0 a game, 95% owned
+-- to seat Luka Doncic. Utah had finished its week, so Kessler's surplus was
+`+0.0`, and every bench body with a Saturday game scored higher than him. The
+roster's best available player was, by that reading, its cheapest man. Dallas
+had finished too, so the activation he was paying for was worth `+0.0` as
+well: a permanent loss for no gain at all.
+
+The error is structural, not a bad threshold. A quantity measured over the rest
+of the week stops discriminating as the week runs out, and it reaches zero
+information on the last day -- which is exactly when a returnee is most likely
+to be stranded. The ranking was at its worst precisely when it got used.
+
+So `solve/outlook.release_value` prices the **keep** decision instead:
+
+```
+release_value = per_game x p_play
+```
+
+Neither term shrinks with the horizon. `p_play` scales the points rather than
+ordering ahead of them, which was the old key's other half -- a 0.90 against a
+0.91 used to settle the question before quality was consulted at all.
+
+One wrinkle, and it is the one that would otherwise have given away Luka. With
+**no games left**, `p_play` is not low, it is *vacuous*: it answers "will he
+suit up on the days that remain", and there are none, so ESPN reports `0.00`.
+Multiplied in, that says a player is worthless to keep because his team has
+finished playing -- the same mistake as surplus, reached by a different road.
+So `games_left=0` drops the factor entirely and the player is ranked on quality
+alone, which is the only thing a permanent decision should care about.
+
+On the live roster the order came out worst-first as: da Silva 23.5, Oubre
+26.6, Vassell 27.3, Scoot 28.2, Rollins 28.8, Joe 33.1, Dybantsa 35.6, **Kessler
+36.0**, Quickley 37.6 ... Towns 51.0, Doncic 63.6.
+
+### Can we afford the man we are about to drop?
+
+`solve/addrop.py` used to say this could not be answered:
+
+> we have our own roster to project but not the opponent's. That rules out any
+> "this one is already decided" test, which would need exactly the number we do
+> not have.
+
+The first clause was true and the conclusion was not. `EspnRead.roster` has
+always taken a `team_id`, so the opponent's roster prices through the same
+pipeline ours does; what was missing was the request. `solve/outlook.py` makes
+it -- one extra ESPN read per run -- and projects **both** sides to the end of
+the period, day by day against the daily starting-slot cap:
+
+```
+Matchup: 547-446 vs I Will Lose One Day, and projecting the rest of both
+rosters it finishes 975-854 (+121). Losing him costs 23 of that, leaving
++97, which is close with 836 still to be scored.
+```
+
+The opponent is priced through `build_projections` and the league's own value
+model, **not** off ESPN's season averages, because the two disagree by more
+than the margins being judged. On 2026-12-07 the engine made a week 876-846
+that season averages made 925-975 -- the same matchup, opposite favourites.
+
+The planner then walks the release order worst-first and takes the first man
+the matchup can afford, where the cost is the **net**: the returnee plays the
+remaining days too, so when he has more of them left than the man going out the
+swap adds points rather than spending them. If nothing is affordable it
+declines and says so, rather than reaching for whoever is cheapest this week --
+because that man is cheap this week precisely because he has no games left,
+which is a fact about the NBA calendar and not about how good he is.
+
+A failed opponent read returns `None`, and `None` means *no opinion*: the
+affordability gate is skipped entirely. A read that did not happen must never
+be able to look like a comfortable lead.
+
+### "He stays parked" was never the free option
 
 `plan_ir_activation` used to answer one question: is the returnee worth more
 than the cheapest man we would drop to seat him? When the answer was no it

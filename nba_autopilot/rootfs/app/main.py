@@ -50,9 +50,10 @@ from sources.espn_injuries import EspnInjuries
 from solve import absence as absence_mod
 from solve import addrop as addrop_mod
 from solve import budget as budget_mod
+from solve import outlook as outlook_mod
 from solve import projections as projections_mod
 from solve import value as value_mod
-from solve.calendar import SeasonCalendar
+from solve.calendar import SeasonCalendar, game_days_for
 from state import Store
 
 log = logging.getLogger("autopilot")
@@ -616,6 +617,13 @@ class Autopilot:
             "comes back as an approval card carrying its objection"
         )
         log.info(
+            "addrop: who leaves is ranked on what he is worth to keep -- per "
+            "game, not points over the days left -- so a man whose NBA team "
+            "has finished the week is no longer the cheapest drop on the "
+            "roster; and the drop is checked against both sides' projected "
+            "final before it is offered"
+        )
+        log.info(
             "boot: a league ESPN will not answer for is no longer a reason to "
             "refuse to schedule -- a cold start races the network, and exiting "
             "1 left the add-on stopped until somebody pressed Start; a league "
@@ -1083,6 +1091,89 @@ class Autopilot:
         notes.append(cal.describe(matchup))
         return cal, matchup, notes
 
+    def _matchup_outlook(
+        self, lg, settings, matchup, *, roster, values, projections,
+        horizon, schedule, notes,
+    ):
+        """Project both sides to the end of the matchup period.
+
+        One extra ESPN request a run, for the number that tells a permanent
+        decision whether it can afford itself. Until this existed the solver
+        knew the score so far and nothing about where it was heading, so
+        "we are 101 points up with two days left" and "we are 101 points down"
+        were the same input to it.
+
+        The opponent is priced through the *same* pipeline we are --
+        ``build_projections`` then the league's own value model -- rather than
+        off ESPN's season averages, because the two disagree by more than the
+        margins being judged here. On 2026-12-07 the engine made a week
+        876-846 that season averages made 925-975: the same matchup, opposite
+        favourites.
+
+        Returns ``None`` on a bye, an empty horizon, or any ESPN error. The
+        callers treat that as "no opinion" and fall back to the behaviour they
+        had before this existed, because a failed read must not be allowed to
+        look like a comfortable lead.
+        """
+        if matchup is None or matchup.opp_team_id is None or not horizon:
+            return None
+
+        starting_slots = sum(
+            int(n) for sl, n in settings.lineup_slot_counts.items()
+            if int(n) > 0 and int(sl) not in (ids.BENCH_SLOT, ids.IR_SLOT)
+        )
+
+        def sides(entries, vals, projs):
+            out = []
+            for e in entries:
+                # IR men cannot score for anybody, on either roster.
+                if int(e.current_slot) == ids.IR_SLOT:
+                    continue
+                pr = projs.get(e.player_id)
+                out.append(outlook_mod.Side(
+                    player_id=int(e.player_id),
+                    name=e.name,
+                    value=float(vals.get(e.player_id, 0.0)),
+                    p_play=float(pr.p_play) if pr is not None else 0.0,
+                    days=tuple(game_days_for(horizon, schedule, e.pro_team_id)),
+                ))
+            return out
+
+        try:
+            opp_roster = lg.read.roster(team_id=int(matchup.opp_team_id))
+            opp_splits = lg.read.player_projections(
+                [e.player_id for e in opp_roster]
+            )
+            opp_projections, _, _ = projections_mod.build_projections(
+                opp_roster, opp_splits, as_of=datetime.now(timezone.utc),
+            )
+            model = value_mod.build_value_model(settings)
+            opp_values = {
+                e.player_id: model.conditional_value(opp_projections[e.player_id])
+                for e in opp_roster if e.player_id in opp_projections
+            }
+        except EspnError as exc:
+            notes.append(
+                "could not read %s's roster, so this run has no projected "
+                "margin to weigh a drop against: %s"
+                % (matchup.opp_name or "the opponent", exc)
+            )
+            return None
+
+        mine = sides(roster, values, projections)
+        theirs = sides(opp_roster, opp_values, opp_projections)
+        return outlook_mod.MatchupOutlook(
+            my_points=float(matchup.my_points),
+            opp_points=float(matchup.opp_points),
+            my_remaining=outlook_mod.project_remaining(
+                mine, horizon=horizon, starting_slots=starting_slots),
+            opp_remaining=outlook_mod.project_remaining(
+                theirs, horizon=horizon, starting_slots=starting_slots),
+            opp_name=matchup.opp_name or "",
+            my_games_left=sum(len(p.days) for p in mine),
+            opp_games_left=sum(len(p.days) for p in theirs),
+        )
+
     def _consider_addrops(
         self,
         lg: "League",
@@ -1264,6 +1355,18 @@ class Autopilot:
         # and offering him up again two attempts later as half of an ordinary
         # swap is asking the same question in different words.
         ir_vetoed: List[str] = []
+        # Once per run, not once per review attempt: it costs an ESPN request
+        # and the roster it prices does not change inside the loop.
+        ir_outlook = (
+            self._matchup_outlook(
+                lg, settings, matchup, roster=roster, values=dict(plan.values),
+                projections=projections, horizon=horizon, schedule=schedule,
+                notes=notes,
+            )
+            if plan.ir_stranded else None
+        )
+        if ir_outlook is not None:
+            log.info("matchup outlook: %s", ir_outlook.describe())
         # The *drop* is retried, not the activation: a veto is a judgment about
         # the man leaving, and the run has a queue of cheaper-first candidates
         # behind him. Observed the morning this shipped -- the reviewer blocked
@@ -1288,6 +1391,7 @@ class Autopilot:
                 never_drop=self.cfg.never_drop,
                 review_blocked=ir_vetoed,
                 may_drop_starters=bool(self.cfg.autonomy_lineup),
+                outlook=ir_outlook,
             )
             # Only on the attempt that settles it. The declining notes of the
             # attempts in between repeat the whole droppability list each time,

@@ -1396,3 +1396,199 @@ class TestAManOnNoNbaTeam(unittest.TestCase):
         )
         self.assertTrue(plan.proposed)
         self.assertEqual(plan.drop.name, "Teamless")
+
+
+from solve.outlook import MatchupOutlook  # noqa: E402
+
+
+class TestWhoLeavesWhenTheWeekIsNearlyOver(unittest.TestCase):
+    """Release value, not surplus. The 2026-12-11 Walker Kessler offer.
+
+    ``surplus`` is points over the days that remain, so it falls to +0.0 for
+    everyone whose NBA team has finished its week -- regardless of how good
+    they are. The planner used it to choose who to release *permanently*, and
+    on the Friday of a thin week that named the best available player as the
+    cheapest man on the roster: Kessler at 36.0 a game and 95% owned, because
+    Utah had played its last game, ranked below every bench body with a
+    Saturday left.
+
+    The error grows as the horizon shrinks and is largest on the last day --
+    which is exactly when a returnee is most likely to be stranded, so the
+    ranking was at its worst precisely when it got used.
+    """
+
+    def case(self, **kw):
+        """Four active men for four active spots, one healthy man on IR.
+
+        ``Kessler`` is the good player whose team has finished the week;
+        ``Weak`` is the bench body who still has games. The old ordering
+        preferred Kessler because his surplus was zero.
+        """
+        st = kw.pop("settings", settings(
+            lineup_slot_counts=slot_counts(starting=3, bench=1, ir=2)
+        ))
+        roster = kw.pop("roster", [
+            player(1, name="Star", team=1),
+            player(2, name="Good", team=1),
+            player(3, name="Kessler", team=2),
+            player(4, name="Weak", team=1, slot=ids.BENCH_SLOT),
+            player(9, name="Returnee", team=2, slot=ids.IR_SLOT),
+        ])
+        values = kw.pop("values", {1: 40.0, 2: 30.0, 3: 36.0, 4: 10.0, 9: 50.0})
+        p_play = kw.pop("p_play", {})
+        horizon = kw.pop("horizon", [1, 2, 3])
+        # Team 2 has no games left; team 1 plays every day.
+        schedule = kw.pop("schedule", {1: {1: 1, 2: 1, 3: 1}, 2: {}})
+        projections = {
+            e.player_id: projection(e.player_id, p_play.get(e.player_id, 1.0))
+            for e in roster
+        }
+        call = dict(stranded=(9,), matchup_period=1, horizon=horizon,
+                    schedule=schedule, may_drop_starters=True)
+        call.update(kw)
+        return addrop.plan_ir_activation(st, roster, values, projections, **call)
+
+    # -- the bug itself ---------------------------------------------------
+
+    def test_the_good_player_with_no_games_left_is_not_the_drop(self):
+        plan = self.case()
+        self.assertTrue(plan.proposed)
+        self.assertNotEqual("Kessler", plan.drop.name)
+
+    def test_the_worst_player_is_the_drop(self):
+        plan = self.case()
+        self.assertEqual("Weak", plan.drop.name)
+        self.assertEqual("Returnee", plan.activating.name)
+
+    def test_a_spent_schedule_does_not_beat_being_better(self):
+        """Directly: Kessler outranks Weak despite Weak's three games."""
+        plan = self.case(values={1: 40.0, 2: 39.0, 3: 36.0, 4: 35.9, 9: 50.0})
+        self.assertEqual("Weak", plan.drop.name)
+
+    def test_a_man_on_no_nba_team_goes_before_anybody(self):
+        plan = self.case(roster=[
+            player(1, name="Star", team=1),
+            player(2, name="Good", team=1),
+            player(3, name="Kessler", team=2),
+            player(4, name="Unsigned", team=0, slot=ids.BENCH_SLOT),
+            player(9, name="Returnee", team=2, slot=ids.IR_SLOT),
+        ], values={1: 40.0, 2: 30.0, 3: 36.0, 4: 33.0, 9: 50.0})
+        self.assertEqual("Unsigned", plan.drop.name)
+
+    # -- the matchup it has to be affordable against ----------------------
+
+    def ahead(self, by=500.0):
+        return MatchupOutlook(my_points=by, opp_points=0.0,
+                              my_remaining=0.0, opp_remaining=0.0)
+
+    def behind(self):
+        return MatchupOutlook(my_points=0.0, opp_points=500.0,
+                              my_remaining=0.0, opp_remaining=0.0)
+
+    def test_a_lead_that_covers_the_cost_still_drops_the_worst_player(self):
+        plan = self.case(outlook=self.ahead())
+        self.assertEqual("Weak", plan.drop.name)
+
+    def test_the_rationale_says_where_the_matchup_lands(self):
+        plan = self.case(outlook=self.ahead())
+        blob = " ".join(plan.notes)
+        self.assertIn("Matchup:", blob)
+
+    def test_when_no_drop_is_affordable_it_declines_and_explains(self):
+        plan = self.case(outlook=self.behind())
+        self.assertFalse(plan.proposed)
+        blob = " ".join(plan.notes)
+        self.assertIn("more to this week's scoreboard than the matchup can "
+                      "spare", blob)
+        self.assertIn("Matchup:", blob)
+
+    def test_the_decline_says_leaving_it_frozen_only_costs_pickups(self):
+        plan = self.case(outlook=self.behind())
+        blob = " ".join(plan.notes)
+        self.assertIn("costs only the pickups we cannot make", blob)
+        # The returnee's own team has finished, so waiting is free and the
+        # note must say so rather than implying a cost it cannot name.
+        self.assertIn("no games left this week either", blob)
+
+    def test_an_unaffordable_cheapest_falls_through_to_the_next(self):
+        """Weak is the right release, but this week needs his points.
+
+        He is given a night of his own -- team 3 plays only day 3, when
+        nobody else does -- so he actually starts and his surplus is real.
+        With a five-point projected margin the team cannot spare it, and
+        Kessler, whose remaining games are worth nothing because he has none,
+        goes instead. Note which way round that is: the *better* player
+        leaves, and the rationale has to say why rather than letting it look
+        like the old bug.
+        """
+        tight = MatchupOutlook(my_points=105.0, opp_points=100.0,
+                               my_remaining=0.0, opp_remaining=0.0)
+        plan = self.case(
+            roster=[
+                player(1, name="Star", team=1),
+                player(2, name="Good", team=1),
+                player(3, name="Kessler", team=2),
+                player(4, name="Weak", team=3, slot=ids.BENCH_SLOT),
+                player(9, name="Returnee", team=2, slot=ids.IR_SLOT),
+            ],
+            schedule={1: {1: 1, 2: 1}, 2: {}, 3: {3: 1}},
+            outlook=tight,
+        )
+        self.assertTrue(plan.proposed)
+        self.assertEqual("Kessler", plan.drop.name)
+        blob = " ".join(plan.notes)
+        self.assertIn("cheapest man to lose for good", blob)
+        self.assertIn("Weak", blob)
+
+    def test_the_returnees_own_games_offset_the_cost(self):
+        """Net, not gross: if the man coming back plays more than the man
+        going out, the swap adds points to the week rather than spending
+        them, and no lead is needed to afford it."""
+        tight = MatchupOutlook(my_points=0.0, opp_points=0.0,
+                               my_remaining=1.0, opp_remaining=0.0)
+        plan = self.case(
+            # Returnee is on team 1, so he plays all three days.
+            roster=[
+                player(1, name="Star", team=1),
+                player(2, name="Good", team=1),
+                player(3, name="Kessler", team=2),
+                player(4, name="Weak", team=1, slot=ids.BENCH_SLOT),
+                player(9, name="Returnee", team=1, slot=ids.IR_SLOT),
+            ],
+            outlook=tight,
+        )
+        self.assertTrue(plan.proposed)
+        self.assertEqual("Weak", plan.drop.name)
+
+    # -- no opinion is not a comfortable lead -----------------------------
+
+    def test_without_an_outlook_it_still_ranks_on_release_value(self):
+        plan = self.case(outlook=None)
+        self.assertEqual("Weak", plan.drop.name)
+
+    def test_without_an_outlook_nothing_is_refused_for_affordability(self):
+        plan = self.case(outlook=None)
+        self.assertTrue(plan.proposed)
+        self.assertNotIn("Matchup:", " ".join(plan.notes))
+
+    # -- the tie-break one level down -------------------------------------
+
+    def test_a_high_value_returnee_with_no_games_is_not_given_away(self):
+        """The other half of the same bug.
+
+        When seating him is worth nothing this week the planner compares him
+        against the man he would cost, and that comparison also led with
+        surplus -- so a 50-per-game returnee whose team had finished lost to a
+        10-per-game bench body who had a game, and the plan became "drop the
+        returnee".
+        """
+        plan = self.case()
+        self.assertEqual("ir-activation", plan.reason)
+        self.assertEqual("Returnee", plan.activating.name)
+        self.assertNotEqual("Returnee", plan.drop.name)
+
+    def test_a_genuinely_worthless_returnee_is_still_given_away(self):
+        """The behaviour that must survive the fix."""
+        plan = self.case(values={1: 40.0, 2: 30.0, 3: 36.0, 4: 10.0, 9: 1.0})
+        self.assertEqual("ir-unblock", plan.reason)
+        self.assertEqual("Returnee", plan.drop.name)

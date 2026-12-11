@@ -6,7 +6,41 @@ All notable changes to this app are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `solve/outlook.py`: both sides of the matchup projected to the end of the
+  period. The opponent's roster is read with `EspnRead.roster(team_id=...)` and
+  priced through the same `build_projections` and value model ours is -- not
+  ESPN's season averages, which on 2026-12-07 made a week 925-975 that the
+  engine made 876-846, the same matchup with opposite favourites. One extra
+  ESPN request per run, skipped entirely unless somebody is stranded on IR.
+  `addrop.py` had asserted this was impossible ("we have our own roster to
+  project but not the opponent's"); the request was missing, not the
+  capability.
+
 ### Fixed
+- The IR planner no longer offers the best player on the roster as the cheapest
+  man to drop. It ranked release candidates by `surplus` -- points over the days
+  left in the matchup period -- so on 2026-12-11 it proposed dropping Walker
+  Kessler, 36.0 a game and 95% owned, because Utah had finished its week and his
+  surplus was `+0.0`, below every bench body with a Saturday game. Dallas had
+  finished too, so seating Luka Doncic was worth `+0.0`: a permanent loss for no
+  gain. Releasing is now ranked on `release_value` (per-game quality scaled by
+  the chance he suits up), neither term of which shrinks with the horizon, and
+  surplus is demoted to the tie-break. On the live roster the drop moved from
+  Kessler to Tristan da Silva, 24.9 a game and 14% owned.
+- `p_play` is now treated as vacuous rather than zero for a player with no games
+  left. It answers "will he suit up on the days that remain", and ESPN reports
+  `0.00` when there are none -- which, multiplied in, said Luka Doncic was
+  worthless to keep because Dallas had stopped playing. This was the same bug
+  one level down, in the tie-break that decides whether the returnee is seated
+  or given away, and it would have dropped him outright.
+- A drop is now checked against the projected margin before it is proposed. The
+  planner walks the release order worst-first and takes the first candidate the
+  matchup can still afford, costed as the **net** of the returnee's remaining
+  games against the departing player's. When nothing is affordable it declines
+  and explains, instead of falling back to whoever is cheapest this week -- who
+  is cheap precisely because his team has finished. A failed opponent read means
+  no opinion and skips the gate; it must not read as a comfortable lead.
 - The add-on no longer refuses to start when ESPN is briefly unreachable, which
   is what kept it down after a reboot. The host restarted together with its
   router on 2026-12-09; the supervisor started the add-on before WAN and DNS
